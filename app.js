@@ -76,7 +76,7 @@
       m: N(c.mult, 'dec'), fx: c.fxU ? fut : N(c.fx, 'dec'), fxU: !!c.fxU,
       fut, spot: N(c.spot, K || ref), undFut: c.undFut || !!c.fxU,
       bid: N(c.bid, 'dec'), ask: N(c.ask, 'dec'),
-      amt: N(c.amt, 'dec'), qtyIn: N(c.qty, 'dec'),
+      amt: N(c.amt), qtyIn: N(c.qty, 'dec'),
       cbIn: N(c.cb, 'dec'), csIn: N(c.cs, 'dec'),
       rate: N(c.rate, 'dec'), days: N(c.days, 'dec'), carico: N(c.carico, 'dec')
     };
@@ -127,6 +127,7 @@
     if (!c.openEnd) return { ptsDay: null, src: 'scad' };
     if (fin(n.rate) && fin(n.K)) return { ptsDay: C.ptsDayFromRate(n.K, n.rate), ratePct: n.rate, src: 'man' };
     const m = C.finMeasured(c.hist, c.dir);
+    if (m && Math.abs(m.ratePct) > 25) return { ptsDay: null, ratePct: m.ratePct, src: 'anom' };
     if (m) return { ptsDay: m.ptsDay, ratePct: m.ratePct, src: 'mis' };
     return { ptsDay: null, src: 'none' };
   }
@@ -225,7 +226,7 @@
       '<div class="warn" id="o_err"></div></div>';
 
     h += '<div class="card"><div class="ttl">Parametri costi</div><div class="g2">' +
-      field('Importo da investire €', 'c.amt', c.amt) +
+      field('Importo da investire €', 'c.amt', c.amt, { id: 'i_amt' }) +
       field('Quantità (pezzi)', 'c.qty', c.qty, { mode: 'numeric', id: 'i_qty' }) +
       field('Comm. acq. €', 'c.cb', c.cb, { ph: commPh() }) + field('Comm. vend. €', 'c.cs', c.cs, { ph: commPh() }) +
       (c.openEnd ? field('Finanziamento %/anno (facolt.)', 'c.rate', c.rate, { ph: 'vuoto = da misurare' }) + field('Giorni tenuta', 'c.days', c.days, { mode: 'numeric' }) : '') +
@@ -302,6 +303,18 @@
   }
 
   function vHedge(c) {
+    if (c.fxU) {
+      let h = '<div class="card"><div class="ttl">Esposizione da coprire</div><div class="g2">' +
+        field('Esposizione in dollari (€)', 'c.hv', c.hv, { cls: 's2', ph: 'es. 41000' }) +
+        field('% da coprire', 'c.hp', c.hp) + '<div></div></div>' +
+        '<div class="small">Il valore in euro di quello che hai in dollari (azioni, ETF non coperti, liquidità). ' +
+        (c.dir === 'long' ? 'Il turbo long guadagna se il dollaro scende, cioè quando la tua esposizione perde.' : 'Il turbo short guadagna se il dollaro sale.') + '</div>' +
+        '<div class="warn" id="o_hmiss"></div></div>';
+      h += '<div class="card cost"><div class="ttl">Da comprare</div><div id="o_hbuy" style="display:flex;flex-direction:column;gap:6px"></div></div>';
+      h += '<div class="card"><div class="ttl">Effetto sui tuoi livelli</div><div class="tbl" id="o_htab"></div>' +
+        '<div class="small">Cambio = perdita o guadagno in euro della tua esposizione in dollari. Turbo al netto del costo e delle commissioni. I livelli sono quelli di "Stop / TP".</div></div>';
+      return h;
+    }
     let h = '<div class="card"><div class="ttl">Posizione da coprire</div><div class="g2">' +
       field('Valore ETF €', 'c.hv', c.hv, { cls: 's2', ph: 'es. 3000' }) +
       field('% da coprire', 'c.hp', c.hp) + field('Rapporto', 'c.hr', c.hr, { ph: '1' }) + '</div>' +
@@ -394,7 +407,10 @@
     let totLab = 'Totale';
     if (c.openEnd) {
       if (k.fin == null) {
-        if (fi.ptsDay == null) {
+        if (fi.src === 'anom') {
+          h += '<div class="cl"><span>Finanziamento</span><span class="redc" style="font-weight:600">anomalo</span></div>' +
+            '<div class="warn">Il tasso misurato (' + C.fmt(fi.ratePct, 1) + '%/anno) non è credibile: controlla le date nello storico (tab Strike).</div>';
+        } else if (fi.ptsDay == null) {
           h += '<div class="cl"><span>Finanziamento</span><span class="accc" style="font-weight:600">da misurare</span></div>' +
             '<div class="small">Si calcola dalla 2ª lettura dello strike (tab Strike) o dal campo facoltativo.</div>';
         } else {
@@ -485,9 +501,10 @@
       setT('o_kest', '—'); setH('o_kd', '<span style="display:block;margin-top:2px">da misurare</span>');
     }
     if (c.openEnd) {
-      setH('o_fin', fi.src === 'mis' ? 'Finanziamento misurato: ' + C.fmt(fi.ratePct, 2) + '%/anno.'
+      setH('o_fin', fi.src === 'anom' ? '<span class="warn">Valore anomalo: ' + C.fmt(fi.ratePct, 1) + '%/anno. Controlla le date nello storico qui sotto: probabilmente una lettura ha la data sbagliata.</span>'
+        : fi.src === 'mis' ? 'Finanziamento misurato: ' + C.fmt(fi.ratePct, 2) + '%/anno.'
         : fi.src === 'man' ? 'Finanziamento manuale: ' + C.fmt(fi.ratePct, 2) + '%/anno.'
-          : 'Finanziamento da misurare: serve un secondo strike letto almeno mezza giornata dopo il primo.');
+          : 'Finanziamento da misurare: serve un secondo strike letto almeno un giorno dopo il primo.');
     }
     const mode = c.openEnd ? (S.umode === 'ricalibra' ? 'ricalibra' : 'esatto') : 'ricalibra';
     const btn = $('b_apply');
@@ -549,9 +566,9 @@
   function outHedge(c) {
     const n = nums(c);
     const cv = conv(c);
-    const V = N(c.hv, 'dec');
+    const V = N(c.hv);
     const pct = fin(N(c.hp, 'dec')) ? N(c.hp, 'dec') / 100 : 1;
-    const beta = fin(N(c.hr, 'dec')) && N(c.hr, 'dec') > 0 ? N(c.hr, 'dec') : 1;
+    const beta = !c.fxU && fin(N(c.hr, 'dec')) && N(c.hr, 'dec') > 0 ? N(c.hr, 'dec') : 1;
     if (!cv) {
       setT('o_hmiss', 'Completa prima "Setup". ' + whyNot(c));
       setH('o_hbuy', '<div class="small">—</div>'); setH('o_htab', '');
@@ -559,13 +576,14 @@
     }
     if (!(V > 0)) {
       setT('o_hmiss', '');
-      setH('o_hbuy', '<div class="small">Inserisci il valore in euro dell\'ETF da coprire.</div>'); setH('o_htab', '');
+      setH('o_hbuy', '<div class="small">' + (c.fxU ? 'Inserisci l\'esposizione in dollari, in euro.' : 'Inserisci il valore in euro dell\'ETF da coprire.') + '</div>'); setH('o_htab', '');
       return;
     }
     setT('o_hmiss', '');
     const S0 = cv.S;
     const fxNow = c.fxU ? S0 : cv.fx;
-    const raw = C.hedgeQty(V, pct, beta, S0, fxNow, cv.m);
+    // sul cambio il turbo vale (S−K)·m/S: la sensibilità per pezzo è m·K/S², quindi pezzi = V·S/(m·K)
+    const raw = c.fxU ? V * pct * S0 / (cv.m * cv.K) : C.hedgeQty(V, pct, beta, S0, fxNow, cv.m);
     const q = Math.max(0, Math.round(raw));
     const ask = n.ask;
     const spend = q * ask;
@@ -575,11 +593,11 @@
       '<div class="cl"><span>Commissione acquisto</span><span class="mono">' + C.fmtEur(cb) + '</span></div>' +
       '<div class="small">Copri ' + C.fmt(pct * 100, 0) + '% di ' + C.fmtEur(V) + (beta !== 1 ? ' con rapporto ' + C.fmt(beta, 2) : '') +
       '. Pezzi esatti: ' + C.fmt(raw, 2) + ' (arrotondati).</div>';
-    if (c.dir !== 'short') h += '<div class="warn">Questo è un turbo long: copre una posizione short, non un ETF in portafoglio.</div>';
+    if (c.dir !== 'short' && !c.fxU) h += '<div class="warn">Questo è un turbo long: copre una posizione short, non un ETF in portafoglio.</div>';
     setH('o_hbuy', h);
     // tabella sui livelli
     const ref = n.fut || n.K;
-    let t = '<div class="tr h" style="grid-template-columns:52px 1fr 1fr 1fr 1fr"><span>Livello</span><span>Grafico</span><span>ETF</span><span>Turbo</span><span class="r">Netto</span></div>';
+    let t = '<div class="tr h" style="grid-template-columns:52px 1fr 1fr 1fr 1fr"><span>Livello</span><span>Grafico</span><span>' + (c.fxU ? 'Cambio' : 'ETF') + '</span><span>Turbo</span><span class="r">Netto</span></div>';
     let any = false;
     const sg = c.dir === 'short' ? 1 : -1; // l'ETF da coprire è long quando il turbo è short
     c.lv.forEach(l => {
@@ -587,7 +605,8 @@
       if (!fin(v)) return;
       any = true;
       const r = C.certAt(v, cv);
-      const etf = sg * V * beta * (r.spot / S0 - 1);
+      // esposizione in dollari: con turbo long perde se l'EUR/USD sale (V·(S0/S − 1)); con turbo short il contrario
+      const etf = c.fxU ? (c.dir === 'long' ? 1 : -1) * V * (S0 / r.spot - 1) : sg * V * beta * (r.spot / S0 - 1);
       const tur = (r.price - ask) * q - cb - (r.ko ? 0 : commSell(n, r.price * q));
       const net = etf + tur;
       const cls = x => (x >= 0 ? 'okc' : 'redc');
@@ -647,6 +666,9 @@
     setPath(k, el.value);
     if (k.startsWith('u.')) { outputs(); return; }
     const c = cert();
+    // importo e quantità si escludono: se ne scrivi uno, l'altro si svuota
+    if (c && k === 'c.amt' && el.value.trim()) { c.qty = ''; const q = $('i_qty'); if (q) q.value = ''; }
+    if (c && k === 'c.qty' && el.value.trim()) { c.amt = ''; const a = $('i_amt'); if (a) a.value = ''; }
     if (c && CAL_KEYS.includes(k)) recal(c);
     save();
     outputs();

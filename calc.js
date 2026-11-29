@@ -135,7 +135,7 @@
     if (h.length < 2) return null;
     const a = h[0], b = h[h.length - 1];
     const days = (b.t - a.t) / 864e5;
-    if (days < 0.5) return null;
+    if (days < 1) return null;
     const pts = sgnOf(dir) * (b.K - a.K) / days;
     return { ptsDay: pts, ratePct: pts * 360 / a.K * 100, days };
   }
