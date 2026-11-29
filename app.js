@@ -10,11 +10,12 @@
   const newCert = name => ({
     id: 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
     name: name || 'Nuovo',
-    dir: 'short', openEnd: true, barrEq: true, undFut: false,
+    dir: 'short', openEnd: true, barrEq: true, undFut: false, fxU: false,
     K: '', B: '', mult: '', fx: '',
     fut: '', spot: '', bid: '', ask: '',
-    qty: '', cb: '', cs: '', rate: '', days: '',
+    amt: '', qty: '', cb: '', cs: '', rate: '', days: '',
     carico: '', rev: '',
+    hv: '', hp: '100', hr: '1',
     lv: [{ type: 'Stop', v: '' }, { type: 'TP', v: '' }],
     hist: [], cal: null
   });
@@ -22,12 +23,15 @@
   const defaults = () => ({
     tab: 'etf',
     etf: { mode: 'p2e', proxy: '', etf: '', lv: [{ type: 'TP', v: '' }, { type: 'Stop', v: '' }] },
-    certs: [], active: null, sub: 'setup', umode: 'esatto'
+    certs: [], active: null, sub: 'setup', umode: 'esatto',
+    set: { comm: '0,99', free: '250' }
   });
 
   let S;
   try { S = Object.assign(defaults(), JSON.parse(localStorage.getItem(KEY) || '{}')); }
   catch (e) { S = defaults(); }
+  if (!S.set) S.set = defaults().set;
+  S.certs.forEach(c => { const d = newCert(); Object.keys(d).forEach(k => { if (c[k] === undefined) c[k] = d[k]; }); });
   let U = {}; // bozza del modulo "Aggiorna strike" (non salvata)
 
   function save() {
@@ -50,10 +54,14 @@
   function field(label, key, val, opts) {
     opts = opts || {};
     return '<label class="f' + (opts.cls ? ' ' + opts.cls : '') + '"><span class="lh"><span>' + label + '</span>' +
-      (opts.right ? '<span id="' + (opts.rightId || '') + '">' + opts.right + '</span>' : '') + '</span>' + inp(key, val, opts) + '</label>';
+      (opts.right != null ? '<span id="' + (opts.rightId || '') + '">' + opts.right + '</span>' : '') + '</span>' + inp(key, val, opts) + '</label>';
   }
   function sel(key, val, options) {
     return '<select class="in" data-k="' + key + '">' + options.map(o => '<option' + (o === val ? ' selected' : '') + '>' + o + '</option>').join('') + '</select>';
+  }
+  function sw(act, on, label) {
+    return '<label class="chk" style="font-size:12px;color:var(--mut);gap:8px">' + label +
+      '<span class="sw"><input type="checkbox" data-act="' + act + '"' + (on ? ' checked' : '') + '><span></span></span></label>';
   }
   const lvColor = t => /stop/i.test(t) ? 'redc' : /tp|target|resist/i.test(t) ? 'okc' : 'accc';
 
@@ -61,22 +69,52 @@
   function nums(c) {
     const ref = N(c.fut) || N(c.spot) || N(c.K);
     const K = N(c.K, ref);
-    return {
+    const fut = N(c.fut, K || ref);
+    const n = {
       dir: c.dir, K,
       B: c.barrEq ? K : N(c.B, ref || K),
-      m: N(c.mult, 'dec'), fx: N(c.fx, 'dec'),
-      fut: N(c.fut, K || ref), spot: N(c.spot, K || ref), undFut: c.undFut,
+      m: N(c.mult, 'dec'), fx: c.fxU ? fut : N(c.fx, 'dec'), fxU: !!c.fxU,
+      fut, spot: N(c.spot, K || ref), undFut: c.undFut || !!c.fxU,
       bid: N(c.bid, 'dec'), ask: N(c.ask, 'dec'),
-      qty: N(c.qty, 'dec'), cb: N(c.cb, 'dec'), cs: N(c.cs, 'dec'),
+      amt: N(c.amt, 'dec'), qtyIn: N(c.qty, 'dec'),
+      cbIn: N(c.cb, 'dec'), csIn: N(c.cs, 'dec'),
       rate: N(c.rate, 'dec'), days: N(c.days, 'dec'), carico: N(c.carico, 'dec')
     };
+    n.comm = N(S.set.comm, 'dec'); n.free = N(S.set.free, 'dec');
+    n.qtyAuto = !(n.qtyIn > 0) && n.amt > 0 && n.ask > 0;
+    n.qty = n.qtyIn > 0 ? n.qtyIn : n.qtyAuto ? C.qtyFromAmount(n.amt, n.ask, fin(n.cbIn) ? n.cbIn : n.comm, fin(n.cbIn) ? NaN : n.free) : NaN;
+    return n;
   }
+  // commissioni: valore della scheda se scritto, altrimenti regola generale (gratis sopra soglia)
+  const commBuy = (n, value) => fin(n.cbIn) ? n.cbIn : C.commFor(value, n.comm, n.free);
+  const commSell = (n, value) => fin(n.csIn) ? n.csIn : C.commFor(value, n.comm, n.free);
+
+  function missing(c) {
+    const n = nums(c), m = [];
+    if (!fin(n.K)) m.push('strike');
+    if (!c.fxU && !(n.fx > 0)) m.push('EUR/USD');
+    if (!fin(n.fut)) m.push(c.fxU ? 'EUR/USD' : 'future');
+    if (!n.undFut && !fin(n.spot)) m.push('spot');
+    if (!fin(n.bid)) m.push('bid del certificato');
+    if (!fin(n.ask)) m.push('ask del certificato');
+    return m;
+  }
+  function whyNot(c) {
+    const m = missing(c);
+    if (m.length) return 'Manca: ' + m.join(', ') + '.';
+    const n = nums(c);
+    if (n.ask < n.bid) return 'L\'ask è più basso del bid: probabilmente sono invertiti (bid = Vendi, ask = Acquista).';
+    const r = C.calib(n);
+    if (r.err === 'ko') return 'Il sottostante è oltre lo strike: certificato in knock-out o dati sbagliati.';
+    return '';
+  }
+
   // parametri per convertire i livelli (calibrazione salvata + strike/barriera attuali)
   function conv(c) {
     if (!c.cal) return null;
     const n = nums(c);
     if (!fin(n.K) || !(n.fx > 0)) return null;
-    return { dir: c.dir, K: n.K, B: fin(n.B) ? n.B : n.K, m: c.cal.m, fx: n.fx, offset: c.cal.offset, base: c.cal.base };
+    return { dir: c.dir, K: n.K, B: fin(n.B) ? n.B : n.K, m: c.cal.m, fx: n.fx, fxU: !!c.fxU, offset: c.cal.offset, base: c.cal.base, S: c.cal.S };
   }
   function recal(c) {
     const r = C.calib(nums(c));
@@ -111,7 +149,7 @@
       '<button data-act="etf:p2e" class="' + (p2e ? 'on' : '') + '">Proxy → ETF</button>' +
       '<button data-act="etf:e2p" class="' + (!p2e ? 'on' : '') + '">ETF → Proxy</button></div>';
     h += '<div class="card"><div class="ttl">Punto di aggancio</div><div class="g2">' +
-      field('Proxy ora (USD)', 'etf.proxy', e.proxy) + field('ETF EU ora (EUR)', 'etf.etf', e.etf, { ph: '' }) + '</div>' +
+      field('Proxy ora (USD)', 'etf.proxy', e.proxy) + field('ETF EU ora (EUR)', 'etf.etf', e.etf) + '</div>' +
       '<div class="small">Prendi i due prezzi nello stesso momento, tra le 15:30 e la chiusura europea.</div></div>';
     h += '<div class="card"><div class="rowsb"><div class="ttl">Livelli ' + (p2e ? 'proxy → ETF' : 'ETF → proxy') + '</div>' +
       '<button class="btn2" data-act="etf:add">+ livello</button></div>';
@@ -130,9 +168,10 @@
   /* ---------- Turbo ---------- */
   function vTurbo() {
     const c = cert();
-    let h = '<div class="top"><h1>Turbo</h1>' +
+    let h = '<div class="top"><h1>Turbo</h1><div style="display:flex;gap:8px">' +
+      '<button class="ib" data-act="set:open" aria-label="Impostazioni commissioni"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>' +
       (c ? '<button class="ib" data-act="menu:open" aria-label="Opzioni certificato: rinomina, duplica, elimina"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button>' : '') +
-      '</div>';
+      '</div></div>';
     h += '<div class="chips">';
     S.certs.forEach(x => {
       h += '<button class="chip' + (x.id === S.active ? ' on' : '') + '" data-act="cert:sel:' + x.id + '">' +
@@ -143,13 +182,19 @@
     if (!c) {
       return h + '<div class="empty">Nessun certificato.<br>Tocca <b class="accc">+</b> per aggiungerne uno e dagli un nome (es. "NDX SG").</div>';
     }
-    const subs = [['setup', 'Setup e costi'], ['tp', 'Stop / TP'], ['strike', 'Aggiorna strike']];
-    h += '<div class="seg" style="grid-template-columns:repeat(3,minmax(0,1fr))">' +
+    const subs = [['setup', 'Setup'], ['tp', 'Stop / TP'], ['strike', 'Strike'], ['hedge', 'Copertura']];
+    h += '<div class="seg" style="grid-template-columns:repeat(4,minmax(0,1fr))">' +
       subs.map(s => '<button data-act="sub:' + s[0] + '" class="' + (S.sub === s[0] ? 'on' : '') + '">' + s[1] + '</button>').join('') + '</div>';
     if (S.sub === 'tp') h += vTp(c);
     else if (S.sub === 'strike') h += vStrike(c);
+    else if (S.sub === 'hedge') h += vHedge(c);
     else h += vSetup(c);
     return h;
+  }
+
+  function commPh() {
+    const cm = N(S.set.comm, 'dec'), fr = N(S.set.free, 'dec');
+    return 'auto ' + C.fmt(fin(cm) ? cm : 0, 2) + (fr > 0 ? ' / 0 da ' + C.fmt(fr, 0) : '');
   }
 
   function vSetup(c) {
@@ -164,22 +209,27 @@
       '<div class="f" style="display:flex;flex-direction:column;gap:4px;font-size:11px;color:var(--mut)">' +
       '<label class="chk"><span>Barriera = strike</span><input type="checkbox" data-act="c:beq"' + (c.barrEq ? ' checked' : '') + '></label>' +
       (c.barrEq ? '<input class="in" id="o_beq" disabled aria-label="Barriera" value="' + esc(c.K) + '">' : inp('c.B', c.B, { ph: 'barriera' })) + '</div>' +
-      field('Multiplo', 'c.mult', c.mult, { right: 'auto', rightId: 'o_mlab', ph: '', id: 'i_mult' }) +
-      field('EUR/USD ora', 'c.fx', c.fx) + '</div>' +
+      field('Multiplo', 'c.mult', c.mult, { right: 'auto', rightId: 'o_mlab', id: 'i_mult' }) +
+      (c.fxU ? '<div class="k" style="align-self:end;height:44px;display:flex;flex-direction:column;justify-content:center">Cambio<b style="font-size:12px">= sottostante</b></div>' : field('EUR/USD ora', 'c.fx', c.fx)) + '</div>' +
       '<div class="small" id="o_mult"></div></div>';
 
-    h += '<div class="card"><div class="rowsb"><div class="ttl">Prezzi ora</div>' +
-      '<label class="chk" style="font-size:12px;color:var(--mut);gap:8px">Sottostante = future<span class="sw"><input type="checkbox" data-act="c:uf"' + (c.undFut ? ' checked' : '') + '><span></span></span></label></div>';
-    h += '<div class="g2">' + field(c.undFut ? 'Future (sottostante)' : 'Future (tuo grafico)', 'c.fut', c.fut) +
-      (c.undFut ? '<div></div>' : field('Spot (sottost. cert.)', 'c.spot', c.spot)) +
-      field('Cert. denaro (bid)', 'c.bid', c.bid) + field('Cert. lettera (ask)', 'c.ask', c.ask) + '</div>';
+    h += '<div class="card"><div class="ttl">Prezzi ora</div>' +
+      '<div style="display:flex;flex-direction:column;gap:8px">' +
+      sw('c:fxu', c.fxU, 'Sottostante = cambio EUR/USD') +
+      (c.fxU ? '' : sw('c:uf', c.undFut, 'Sottostante = future (niente spot)')) + '</div>';
+    const futLab = c.fxU ? 'EUR/USD ora' : c.undFut ? 'Future (sottostante)' : 'Future (tuo grafico)';
+    h += '<div class="g2">' + field(futLab, 'c.fut', c.fut) +
+      (c.fxU || c.undFut ? '<div></div>' : field('Spot (sottost. cert.)', 'c.spot', c.spot)) +
+      field('Cert. denaro (bid) = Vendi', 'c.bid', c.bid) + field('Cert. lettera (ask) = Acquista', 'c.ask', c.ask) + '</div>';
     h += '<div class="kp"><div class="k">Base<b id="o_base">—</b></div><div class="k">Leva<b id="o_lev">—</b></div><div class="k">Dist. barriera<b id="o_dist">—</b></div></div>' +
       '<div class="warn" id="o_err"></div></div>';
 
-    h += '<div class="card"><div class="ttl">Parametri costi</div><div class="g3">' +
-      field('Quantità', 'c.qty', c.qty, { mode: 'numeric' }) + field('Comm. acq. €', 'c.cb', c.cb) + field('Comm. vend. €', 'c.cs', c.cs) +
-      (c.openEnd ? field('Finanziamento %/anno (facoltativo)', 'c.rate', c.rate, { cls: 's2', ph: 'vuoto = da misurare' }) + field('Giorni tenuta', 'c.days', c.days, { mode: 'numeric' }) : '') +
-      '</div></div>';
+    h += '<div class="card"><div class="ttl">Parametri costi</div><div class="g2">' +
+      field('Importo da investire €', 'c.amt', c.amt) +
+      field('Quantità (pezzi)', 'c.qty', c.qty, { mode: 'numeric', id: 'i_qty' }) +
+      field('Comm. acq. €', 'c.cb', c.cb, { ph: commPh() }) + field('Comm. vend. €', 'c.cs', c.cs, { ph: commPh() }) +
+      (c.openEnd ? field('Finanziamento %/anno (facolt.)', 'c.rate', c.rate, { ph: 'vuoto = da misurare' }) + field('Giorni tenuta', 'c.days', c.days, { mode: 'numeric' }) : '') +
+      '</div><div class="small" id="o_qty"></div></div>';
     h += '<div class="card cost"><div class="ttl">Costo reale</div><div id="o_cost" style="display:flex;flex-direction:column;gap:6px"></div></div>';
     return h;
   }
@@ -187,14 +237,15 @@
   function vTp(c) {
     let h = '<div class="card" style="flex-direction:row;justify-content:space-between;align-items:center;padding:9px 12px;font-size:12px;color:var(--mut)">' +
       '<span>Base future − spot <b class="mono" style="color:var(--tx)" id="o_tbase">—</b></span>' +
-      '<span>Quantità <b class="mono" style="color:var(--tx)" id="o_tqty">—</b></span></div>';
+      '<span>Pezzi <b class="mono" style="color:var(--tx)" id="o_tqty">—</b></span></div>';
+    h += '<div class="warn" id="o_tmiss"></div>';
     h += '<div class="card"><div class="g2">' + field('Prezzo di carico €', 'c.carico', c.carico, { id: 'i_car' }) +
       '<div class="k" style="align-self:end;height:44px;display:flex;flex-direction:column;justify-content:center">Prezzo ora (bid)<b id="o_now">—</b></div></div></div>';
     h += '<div class="card"><div class="rowsb"><div class="ttl">Livelli dal tuo grafico</div><button class="btn2" data-act="c:addlv">+ livello</button></div>';
     c.lv.forEach((l, i) => {
       h += '<div class="lv" id="lvb' + i + '"><div class="lvin">' +
         sel('c.lv.' + i + '.type', l.type, ['Stop', 'TP', 'TP1', 'TP2', 'TP3', 'Livello']) +
-        inp('c.lv.' + i + '.v', l.v, { ph: 'livello ' + (c.undFut ? 'future' : 'grafico (future)') }) +
+        inp('c.lv.' + i + '.v', l.v, { ph: c.fxU ? 'livello EUR/USD' : 'livello ' + (c.undFut ? 'future' : 'grafico (future)') }) +
         '<button class="del" data-act="c:dellv:' + i + '" aria-label="Elimina livello">×</button></div>' +
         '<div class="lvout" id="ot' + i + '"></div><div id="ow' + i + '"></div></div>';
     });
@@ -202,13 +253,14 @@
     h += '<div class="small">Prezzi del certificato al denaro (bid), cioè quello che incassi vendendo. P&amp;L al netto delle commissioni.</div></div>';
     h += '<div class="card"><div class="ttl">Al contrario: certificato → grafico</div><div class="g2">' +
       field('Prezzo certificato €', 'c.rev', c.rev) +
-      '<div class="g2" style="align-self:end"><div class="k">Future<b id="o_rf" class="accc">—</b></div><div class="k">Spot<b id="o_rs">—</b></div></div></div></div>';
+      '<div class="g2" style="align-self:end"><div class="k">' + (c.fxU ? 'EUR/USD' : 'Future') + '<b id="o_rf" class="accc">—</b></div><div class="k">Spot<b id="o_rs">—</b></div></div></div></div>';
     return h;
   }
 
   function vStrike(c) {
     const mode = c.openEnd ? (S.umode === 'ricalibra' ? 'ricalibra' : 'esatto') : 'ricalibra';
     const n = nums(c);
+    const und = c.undFut || c.fxU;
     let h = '<div class="card"><div class="small mono" id="o_sinfo"></div>' +
       '<div class="g2"><div class="k">Strike al carico<b id="o_k0">—</b></div>' +
       '<div class="k">' + (c.openEnd ? 'Strike stimato oggi' : 'Strike (fisso)') + '<b id="o_kest">—</b><span id="o_kd"></span></div></div>' +
@@ -220,23 +272,36 @@
     } else {
       h += '<div class="small">Certificato con scadenza: lo strike non cambia. Qui aggiorni base future − spot e cambio.</div>';
     }
+    const futLab = c.fxU ? 'EUR/USD ora' : 'Future ora';
     h += '<div class="g2">';
     if (mode === 'esatto') {
       h += field('Nuovo strike', 'u.K', U.K, { ph: fin(n.K) ? C.toField(n.K) : '' });
       h += c.barrEq ? '' : field('Nuova barriera', 'u.B', U.B, { ph: 'come lo strike' });
-      h += field('EUR/USD ora', 'u.fx', U.fx, { ph: c.fx || '' });
-      h += field('Future ora (facolt.)', 'u.fut', U.fut) +
-        (c.undFut ? '' : field('Spot ora (facolt.)', 'u.spot', U.spot)) +
+      h += c.fxU ? '' : field('EUR/USD ora', 'u.fx', U.fx, { ph: c.fx || '' });
+      h += field(futLab + ' (facolt.)', 'u.fut', U.fut) +
+        (und ? '' : field('Spot ora (facolt.)', 'u.spot', U.spot)) +
         field('Bid ora (facolt.)', 'u.bid', U.bid) + '</div>' +
         '<div class="small">Se metti anche i prezzi di adesso ricalibra pure la base e il prezzo. Altrimenti cambia solo lo strike.</div>';
     } else {
-      h += field('Future ora', 'u.fut', U.fut) + (c.undFut ? '' : field('Spot ora', 'u.spot', U.spot)) +
-        field('Bid certificato ora', 'u.bid', U.bid) + field('EUR/USD ora', 'u.fx', U.fx, { ph: c.fx || '' }) + '</div>' +
+      h += field(futLab, 'u.fut', U.fut) + (und ? '' : field('Spot ora', 'u.spot', U.spot)) +
+        field('Bid certificato ora', 'u.bid', U.bid) + (c.fxU ? '' : field('EUR/USD ora', 'u.fx', U.fx, { ph: c.fx || '' })) + '</div>' +
         '<div class="small">' + (c.openEnd ? 'Ricava lo strike di oggi e la base dai prezzi di adesso.' : 'Ricalibra base e prezzo dai prezzi di adesso.') + '</div>';
     }
     h += '<div class="tbl" id="o_utab"></div><div class="warn" id="o_uerr"></div>' +
       '<button class="btn" data-act="u:apply" id="b_apply">Applica aggiornamento</button>' +
       '<div class="small mono" id="o_hist" style="line-height:1.6"></div></div>';
+    return h;
+  }
+
+  function vHedge(c) {
+    let h = '<div class="card"><div class="ttl">Posizione da coprire</div><div class="g2">' +
+      field('Valore ETF €', 'c.hv', c.hv, { cls: 's2', ph: 'es. 3000' }) +
+      field('% da coprire', 'c.hp', c.hp) + field('Rapporto', 'c.hr', c.hr, { ph: '1' }) + '</div>' +
+      '<div class="small">Rapporto = 1 se l\'ETF segue lo stesso indice del turbo. Se è un indice diverso, ad esempio un ETF S&amp;P 500 coperto con un turbo Nasdaq, metti quanto si muove l\'ETF per ogni 1% dell\'indice (es. 0,8).</div>' +
+      '<div class="warn" id="o_hmiss"></div></div>';
+    h += '<div class="card cost"><div class="ttl">Da comprare</div><div id="o_hbuy" style="display:flex;flex-direction:column;gap:6px"></div></div>';
+    h += '<div class="card"><div class="ttl">Effetto sui tuoi livelli</div><div class="tbl" id="o_htab"></div>' +
+      '<div class="small">ETF e turbo al netto del costo del turbo e delle commissioni. I livelli sono quelli di "Stop / TP".</div></div>';
     return h;
   }
 
@@ -250,6 +315,7 @@
     if (!c) return;
     if (S.sub === 'tp') outTp(c);
     else if (S.sub === 'strike') outStrike(c);
+    else if (S.sub === 'hedge') outHedge(c);
     else outSetup(c);
   }
 
@@ -260,7 +326,13 @@
       const ref = e.mode === 'e2p' ? et : pr;
       const v = N(l.v, e.mode === 'e2p' ? 'dec' : ref);
       const r = C.etfConvert(e.mode, pr, et, v);
-      if (!fin(r.out)) { setH('oe' + i, '<span>—</span>'); return; }
+      if (!fin(r.out)) {
+        const miss = [];
+        if (!(pr > 0)) miss.push('proxy ora');
+        if (!(et > 0)) miss.push('ETF ora');
+        setH('oe' + i, '<span>' + (fin(v) && miss.length ? 'Manca: ' + miss.join(', ') : '—') + '</span>');
+        return;
+      }
       const pc = r.pct;
       setH('oe' + i, '<span>' + (e.mode === 'e2p' ? 'Proxy' : 'ETF') + ' <span class="big">' +
         (e.mode === 'e2p' ? C.fmtLvl(r.out) : C.fmtCert(r.out)) + '</span></span><span class="' + (pc >= 0 ? 'okc' : 'redc') + '">' + C.fmtPct(pc) + '</span>');
@@ -275,9 +347,8 @@
     const B = fin(n.B) ? n.B : n.K;
     setT('o_dist', fin(r.S) && fin(B) ? C.fmtPct(Math.abs(B - r.S) / r.S).replace('+', '') : '—');
     const eq = $('o_beq'); if (eq) eq.value = c.K;
-    let err = '';
-    if (r.err === 'ko') err = 'Il sottostante è oltre lo strike: certificato in knock-out o dati sbagliati.';
-    setT('o_err', err);
+    const why = whyNot(c);
+    setT('o_err', why);
     // multiplo
     const im = $('i_mult');
     if (c.mult.trim()) { setT('o_mlab', 'manuale'); setH('o_mult', ''); }
@@ -286,40 +357,54 @@
       if (im) im.placeholder = r.ok ? C.fmtMult(r.m) : 'auto';
       if (r.ok && r.mAuto) {
         setH('o_mult', r.mDev > 0.05
-          ? '<span class="warn">Multiplo calcolato ' + C.fmtMult(r.mRaw) + ': non torna con un valore standard. Controlla strike, spot e cambio, oppure scrivilo a mano.</span>'
+          ? '<span class="warn">Multiplo calcolato ' + C.fmtMult(r.mRaw) + ': non torna con un valore standard. Di solito è lo strike non aggiornato: prendi quello di oggi dalla pagina dell\'emittente.</span>'
           : 'Multiplo calcolato: ' + C.fmtMult(r.m));
       } else setH('o_mult', '');
     }
+    // quantità da importo
+    const iq = $('i_qty');
+    if (iq) iq.placeholder = n.qtyAuto && fin(n.qty) ? String(n.qty) : '';
+    setH('o_qty', n.qtyAuto && fin(n.qty)
+      ? 'Con ' + C.fmtEur(n.amt) + ' compri <b style="color:var(--tx)">' + n.qty + ' pezzi</b>: ' + C.fmtEur(n.qty * n.ask) + ' + commissione ' + C.fmtEur(commBuy(n, n.qty * n.ask)) + '.'
+      : '');
     // costi
-    if (!r.ok || !(n.qty > 0)) {
-      setH('o_cost', '<div class="small">Compila strike, cambio, prezzi e quantità per vedere i costi.</div>');
+    if (!r.ok) {
+      setH('o_cost', '<div class="small">' + (why || 'Compila i dati del certificato.') + '</div>');
       return;
     }
     const fi = finInfo(c);
-    const k = C.costs({ dir: c.dir, ask: n.ask, bid: n.bid, qty: n.qty, cb: n.cb, cs: n.cs, m: r.m, fx: n.fx, fut: n.fut, ptsDay: fi.ptsDay, days: n.days });
-    let h = '<div class="cl"><span>Controvalore</span><span class="mono">' + C.fmtEur(k.ctrv) + '</span></div>' +
-      '<div class="cl"><span>Spread (' + C.fmtPct(k.spreadPct).replace('+', '') + ' del certificato)</span><span class="mono">' + C.fmtEur(k.spreadCost) + '</span></div>' +
-      '<div class="cl"><span>Commissioni</span><span class="mono">' + C.fmtEur(k.comm) + '</span></div>';
+    const perPiece = !(n.qty > 0);
+    const q = perPiece ? 1 : n.qty;
+    const cb = perPiece ? 0 : commBuy(n, n.ask * q);
+    const cs = perPiece ? 0 : commSell(n, n.bid * q);
+    const k = C.costs({ dir: c.dir, ask: n.ask, bid: n.bid, qty: q, cb, cs, m: r.m, fx: n.fx, fut: n.fut, ptsDay: fi.ptsDay, days: n.days });
+    let h = '';
+    if (perPiece) h += '<div class="small">Costi per 1 pezzo, commissioni escluse. Metti l\'importo o la quantità per i totali.</div>';
+    else h += '<div class="cl"><span>Controvalore</span><span class="mono">' + C.fmtEur(k.ctrv) + '</span></div>';
+    h += '<div class="cl"><span>Spread (' + C.fmtPct(k.spreadPct).replace('+', '') + ' del certificato)</span><span class="mono">' + C.fmtEur(k.spreadCost) + '</span></div>';
+    if (!perPiece) h += '<div class="cl"><span>Commissioni (acq. ' + C.fmt(cb, 2) + ' + vend. ' + C.fmt(cs, 2) + ')</span><span class="mono">' + C.fmtEur(k.comm) + '</span></div>';
     let totLab = 'Totale';
     if (c.openEnd) {
       if (k.fin == null) {
         if (fi.ptsDay == null) {
           h += '<div class="cl"><span>Finanziamento</span><span class="accc" style="font-weight:600">da misurare</span></div>' +
-            '<div class="small">Si calcola dalla 2ª lettura dello strike (Aggiorna strike) o dal campo facoltativo.</div>';
+            '<div class="small">Si calcola dalla 2ª lettura dello strike (tab Strike) o dal campo facoltativo.</div>';
         } else {
-          h += '<div class="cl"><span>Finanziamento</span><span class="mono">' + C.fmt(fi.ptsDay, 2) + ' pt/g · inserisci i giorni</span></div>';
+          h += '<div class="cl"><span>Finanziamento</span><span class="mono">' + C.fmt(fi.ptsDay, fi.ptsDay < 1 ? 5 : 2) + ' pt/g · metti i giorni</span></div>';
         }
         totLab = 'Totale (senza finanz.)';
       } else {
-        h += '<div class="cl"><span>Finanziamento ' + C.fmt(n.days, 0) + ' gg (' + (fi.src === 'mis' ? 'misurato' : 'manuale') + ', ' + C.fmt(fi.ptsDay, 2) + ' pt/g)</span><span class="mono">' +
+        h += '<div class="cl"><span>Finanziamento ' + C.fmt(n.days, 0) + ' gg (' + (fi.src === 'mis' ? 'misurato' : 'manuale') + ')</span><span class="mono">' +
           (k.fin < 0 ? 'a favore ' : '') + C.fmtEur(Math.abs(k.fin)) + '</span></div>';
       }
     }
-    h += '<div class="hr"></div><div class="cl" style="font-weight:600"><span style="color:var(--tx)">' + totLab + '</span><span class="mono">' +
+    h += '<div class="hr"></div><div class="cl" style="font-weight:600"><span style="color:var(--tx)">' + totLab + (perPiece ? ' per pezzo' : '') + '</span><span class="mono">' +
       C.fmtEur(k.tot) + ' · ' + C.fmtPct(k.totPct).replace('+', '') + '</span></div>';
     const verso = c.dir === 'short' ? 'scendere' : 'salire';
+    const bp = Math.abs(k.bePts);
+    const dec = bp >= 10 ? 0 : bp >= 1 ? 2 : bp >= 0.01 ? 4 : 5;
     h += '<div class="be"><div class="cl"><span>Break-even</span><span class="mono">' + C.fmtLvl(k.beFut) + '</span></div>' +
-      '<div class="d">Il future deve ' + verso + ' di ' + C.fmt(Math.abs(k.bePts), Math.abs(k.bePts) >= 10 ? 0 : 2) + ' punti solo per ripagare i costi.</div></div>';
+      '<div class="d">' + (c.fxU ? 'L\'EUR/USD' : 'Il future') + ' deve ' + verso + ' di ' + C.fmt(bp, dec) + ' punti solo per ripagare i costi.</div></div>';
     setH('o_cost', h);
   }
 
@@ -330,13 +415,14 @@
     setT('o_tqty', n.qty > 0 ? C.fmt(n.qty, 0) : '—');
     const ic = $('i_car'); if (ic) ic.placeholder = fin(n.ask) ? C.toField(n.ask) + ' (ask)' : '';
     const car = fin(n.carico) ? n.carico : n.ask;
-    const comm = (fin(n.cb) ? n.cb : 0) + (fin(n.cs) ? n.cs : 0);
     if (!cv) {
+      setT('o_tmiss', 'Completa prima "Setup". ' + whyNot(c));
       setT('o_now', '—');
-      c.lv.forEach((l, i) => { setH('ot' + i, '<span>Completa prima "Setup e costi".</span>'); setH('ow' + i, ''); });
+      c.lv.forEach((l, i) => { setH('ot' + i, '<span>—</span>'); setH('ow' + i, ''); });
       setT('o_rf', '—'); setT('o_rs', '—');
       return;
     }
+    setT('o_tmiss', '');
     const now = fin(n.fut) ? C.certAt(n.fut, cv) : null;
     setT('o_now', now && !now.ko ? C.fmtCert(now.price) + ' €' : '—');
     c.lv.forEach((l, i) => {
@@ -353,11 +439,11 @@
       }
       let pnl = '', pct = '';
       if (fin(car) && n.qty > 0) {
-        const p = (r.price - car) * n.qty - comm;
+        const p = (r.price - car) * n.qty - commBuy(n, car * n.qty) - commSell(n, r.price * n.qty);
         pnl = C.fmtEur(p, true); pct = C.fmtPct(p / (car * n.qty), 1);
       }
       const pc = pnl ? (pnl.startsWith('−') ? 'redc' : 'okc') : '';
-      setH('ot' + i, '<span>spot ' + C.fmtLvl(r.spot) + (pnl ? ' · <span class="' + pc + '">' + pnl + ' · ' + pct + '</span>' : '') + '</span>' +
+      setH('ot' + i, '<span>' + (c.fxU || c.undFut ? '' : 'spot ' + C.fmtLvl(r.spot)) + (pnl ? (c.fxU || c.undFut ? '' : ' · ') + '<span class="' + pc + '">' + pnl + ' · ' + pct + '</span>' : '') + '</span>' +
         '<span class="big ' + col + '">' + C.fmtCert(r.price) + ' €</span>');
       const near = r.distB < 0.02;
       setH('ow' + i, near ? '<div class="warn">Barriera a ' + C.fmtPct(r.distB).replace('+', '') + ' da questo livello: rischio knock-out.</div>' : '');
@@ -385,27 +471,27 @@
       const est = C.strikeEst(hl.K, hl.t, fi.ptsDay, c.dir, Date.now());
       const dd = (Date.now() - hl.t) / 864e5;
       setT('o_kest', C.fmtLvl(est));
-      setH('o_kd', '<span style="display:block;margin-top:2px">' + (c.dir === 'short' ? '−' : '+') + C.fmt(Math.abs(fi.ptsDay), 2) + ' pt/g · ' + C.fmt(dd, 0) + ' gg</span>');
+      setH('o_kd', '<span style="display:block;margin-top:2px">' + (c.dir === 'short' ? '−' : '+') + C.fmt(Math.abs(fi.ptsDay), Math.abs(fi.ptsDay) < 1 ? 5 : 2) + ' pt/g · ' + C.fmt(dd, 0) + ' gg</span>');
     } else {
       setT('o_kest', '—'); setH('o_kd', '<span style="display:block;margin-top:2px">da misurare</span>');
     }
     if (c.openEnd) {
-      setH('o_fin', fi.src === 'mis' ? 'Finanziamento misurato: ' + C.fmt(fi.ratePct, 2) + '%/anno (' + C.fmt(fi.ptsDay, 2) + ' pt/g).'
+      setH('o_fin', fi.src === 'mis' ? 'Finanziamento misurato: ' + C.fmt(fi.ratePct, 2) + '%/anno.'
         : fi.src === 'man' ? 'Finanziamento manuale: ' + C.fmt(fi.ratePct, 2) + '%/anno.'
           : 'Finanziamento da misurare: serve un secondo strike letto almeno mezza giornata dopo il primo.');
     }
-    // anteprima
     const mode = c.openEnd ? (S.umode === 'ricalibra' ? 'ricalibra' : 'esatto') : 'ricalibra';
     const btn = $('b_apply');
     if (!cv) {
-      setH('o_utab', ''); setT('o_uerr', 'Completa prima "Setup e costi".');
+      setH('o_utab', ''); setT('o_uerr', 'Completa prima "Setup". ' + whyNot(c));
       if (btn) btn.disabled = true;
       setH('o_hist', histHtml(c));
+      outStrike.last = null;
       return;
     }
     const ref = n.fut || n.K;
     const u = { K: N(U.K, ref), B: N(U.B, ref), fx: N(U.fx, 'dec'), fut: N(U.fut, ref), spot: N(U.spot, ref), bid: N(U.bid, 'dec') };
-    const cur = Object.assign({}, cv, { barrEq: c.barrEq, undFut: c.undFut, openEnd: c.openEnd });
+    const cur = Object.assign({}, cv, { barrEq: c.barrEq, undFut: c.undFut, fxU: !!c.fxU, openEnd: c.openEnd });
     const p = C.updatePreview(mode, cur, u);
     const nw = p.ok ? Object.assign({}, cv, { K: p.K, B: p.B, fx: p.fx, base: p.base, offset: p.offset }) : null;
     let t = '<div class="tr h"><span>Livello</span><span>Grafico</span><span>Prima</span><span class="r">Ora</span></div>';
@@ -438,19 +524,85 @@
     ).slice().reverse().join('<br>');
   }
 
+  function outHedge(c) {
+    const n = nums(c);
+    const cv = conv(c);
+    const V = N(c.hv, 'dec');
+    const pct = fin(N(c.hp, 'dec')) ? N(c.hp, 'dec') / 100 : 1;
+    const beta = fin(N(c.hr, 'dec')) && N(c.hr, 'dec') > 0 ? N(c.hr, 'dec') : 1;
+    if (!cv) {
+      setT('o_hmiss', 'Completa prima "Setup". ' + whyNot(c));
+      setH('o_hbuy', '<div class="small">—</div>'); setH('o_htab', '');
+      return;
+    }
+    if (!(V > 0)) {
+      setT('o_hmiss', '');
+      setH('o_hbuy', '<div class="small">Inserisci il valore in euro dell\'ETF da coprire.</div>'); setH('o_htab', '');
+      return;
+    }
+    setT('o_hmiss', '');
+    const S0 = cv.S;
+    const fxNow = c.fxU ? S0 : cv.fx;
+    const raw = C.hedgeQty(V, pct, beta, S0, fxNow, cv.m);
+    const q = Math.max(0, Math.round(raw));
+    const ask = n.ask;
+    const spend = q * ask;
+    const cb = commBuy(n, spend);
+    let h = '<div class="cl"><span>Pezzi da comprare</span><span class="mono" style="font-size:17px;font-weight:700;color:var(--tx)">' + q + '</span></div>' +
+      '<div class="cl"><span>Costo (' + q + ' × ' + C.fmtCert(ask) + ')</span><span class="mono">' + C.fmtEur(spend) + '</span></div>' +
+      '<div class="cl"><span>Commissione acquisto</span><span class="mono">' + C.fmtEur(cb) + '</span></div>' +
+      '<div class="small">Copri ' + C.fmt(pct * 100, 0) + '% di ' + C.fmtEur(V) + (beta !== 1 ? ' con rapporto ' + C.fmt(beta, 2) : '') +
+      '. Pezzi esatti: ' + C.fmt(raw, 2) + ' (arrotondati).</div>';
+    if (c.dir !== 'short') h += '<div class="warn">Questo è un turbo long: copre una posizione short, non un ETF in portafoglio.</div>';
+    setH('o_hbuy', h);
+    // tabella sui livelli
+    const ref = n.fut || n.K;
+    let t = '<div class="tr h" style="grid-template-columns:52px 1fr 1fr 1fr 1fr"><span>Livello</span><span>Grafico</span><span>ETF</span><span>Turbo</span><span class="r">Netto</span></div>';
+    let any = false;
+    const sg = c.dir === 'short' ? 1 : -1; // l'ETF da coprire è long quando il turbo è short
+    c.lv.forEach(l => {
+      const v = N(l.v, ref);
+      if (!fin(v)) return;
+      any = true;
+      const r = C.certAt(v, cv);
+      const etf = sg * V * beta * (r.spot / S0 - 1);
+      const tur = (r.price - ask) * q - cb - (r.ko ? 0 : commSell(n, r.price * q));
+      const net = etf + tur;
+      const cls = x => (x >= 0 ? 'okc' : 'redc');
+      t += '<div class="tr" style="grid-template-columns:52px 1fr 1fr 1fr 1fr;font-size:12px"><span class="' + lvColor(l.type) + '" style="font-family:inherit;font-weight:600">' + esc(l.type) + '</span>' +
+        '<span>' + C.fmtLvl(v) + '</span><span class="' + cls(etf) + '">' + C.fmt(etf, 0) + '</span>' +
+        '<span class="' + cls(tur) + '">' + (r.ko ? 'KO ' : '') + C.fmt(tur, 0) + '</span>' +
+        '<span class="r ' + cls(net) + '" style="font-weight:600">' + C.fmt(net, 0) + '</span></div>';
+      if (r.ko) t += '<div class="warn">' + esc(l.type) + ': il turbo va in knock-out, oltre questo livello la copertura non c\'è più.</div>';
+    });
+    setH('o_htab', any ? t + '<div class="small">Importi in euro.</div>' : '<div class="small">Aggiungi i livelli in "Stop / TP" per vedere l\'effetto della copertura.</div>');
+  }
+
   function applyUpdate(c) {
     const L = outStrike.last;
     if (!L) return;
     const p = L.p;
-    c.K = C.toField(p.K);
-    if (!c.barrEq) c.B = C.toField(p.B);
-    if (p.fx > 0) c.fx = C.toField(p.fx, 6);
+    c.K = C.toField(p.K, c.fxU ? 6 : 4);
+    if (!c.barrEq) c.B = C.toField(p.B, c.fxU ? 6 : 4);
+    if (p.fx > 0 && !c.fxU) c.fx = C.toField(p.fx, 6);
     c.cal = Object.assign({}, c.cal, { offset: p.offset, base: p.base });
     if (c.openEnd || !c.hist.length) c.hist.push({ t: Date.now(), K: p.K, B: p.B, mode: L.mode });
     U = {};
     save();
     render();
   }
+
+  /* ================= Impostazioni commissioni ================= */
+  function openSettings() {
+    $('menu-title').textContent = '';
+    $('menu').querySelector('.sheet').innerHTML =
+      '<div class="t">Commissioni per ordine (valgono per tutti i certificati)</div>' +
+      '<div class="g2">' + field('Commissione €', 's.comm', S.set.comm) + field('Gratis da € (PRIME+)', 's.free', S.set.free, { ph: 'vuoto = mai' }) + '</div>' +
+      '<div class="t">Con PRIME+ gli ordini da 250 € in su sono gratis, sotto costano 0,99 €. Se nella scheda scrivi una commissione, per quel certificato vale quella.</div>' +
+      '<button data-act="menu:close" class="btn" style="text-align:center">Fatto</button>';
+    $('menu').hidden = false;
+  }
+  const MENU_HTML = $('menu').querySelector('.sheet').innerHTML;
 
   /* ================= Eventi ================= */
   function setPath(key, val) {
@@ -459,13 +611,14 @@
     if (parts[0] === 'etf') o = S.etf;
     else if (parts[0] === 'c') o = cert();
     else if (parts[0] === 'u') o = U;
+    else if (parts[0] === 's') o = S.set;
     if (!o) return;
     for (let i = 1; i < parts.length - 1; i++) o = o[parts[i]];
     o[parts[parts.length - 1]] = val;
   }
 
   const CAL_KEYS = ['c.K', 'c.B', 'c.mult', 'c.fx', 'c.fut', 'c.spot', 'c.bid', 'c.ask'];
-  view.addEventListener('input', ev => {
+  document.addEventListener('input', ev => {
     const el = ev.target;
     const k = el.dataset && el.dataset.k;
     if (!k) return;
@@ -512,9 +665,10 @@
         else if (a[1] === 'oe') c.openEnd = a[2] === '1';
         else if (a[1] === 'beq') { c.barrEq = b.checked; if (!c.barrEq && !c.B) c.B = c.K; }
         else if (a[1] === 'uf') c.undFut = b.checked;
+        else if (a[1] === 'fxu') c.fxU = b.checked;
         else if (a[1] === 'addlv') c.lv.push({ type: 'TP', v: '' });
         else if (a[1] === 'dellv') c.lv.splice(+a[2], 1);
-        if (['dir', 'beq', 'uf'].includes(a[1])) recal(c);
+        if (['dir', 'beq', 'uf', 'fxu'].includes(a[1])) recal(c);
         break;
       case 'cert':
         if (a[1] === 'sel') { S.active = a[2]; U = {}; }
@@ -541,9 +695,18 @@
           U = {};
         }
         break;
+      case 'set':
+        openSettings();
+        return;
       case 'menu':
-        if (a[1] === 'open' && c) { $('menu-title').textContent = c.name; $('menu').hidden = false; }
-        else $('menu').hidden = true;
+        if (a[1] === 'open' && c) {
+          $('menu').querySelector('.sheet').innerHTML = MENU_HTML;
+          $('menu-title').textContent = c.name;
+          $('menu').hidden = false;
+          return;
+        }
+        $('menu').hidden = true;
+        render();
         return;
       case 'u':
         if (a[1] === 'apply' && c) applyUpdate(c);
@@ -554,7 +717,7 @@
     render();
   });
 
-  $('menu').addEventListener('click', ev => { if (ev.target.id === 'menu') $('menu').hidden = true; });
+  $('menu').addEventListener('click', ev => { if (ev.target.id === 'menu') { $('menu').hidden = true; render(); } });
 
   if (S.active && !cert()) S.active = S.certs.length ? S.certs[0].id : null;
   render();

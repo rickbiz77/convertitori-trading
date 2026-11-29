@@ -4,7 +4,7 @@
 
   // Valori standard del multiplo (serie 1-2-5)
   const STD = [];
-  [-5, -4, -3, -2, -1, 0, 1, 2].forEach(e => [1, 2, 5].forEach(k => STD.push(+(k * Math.pow(10, e)).toPrecision(3))));
+  [-5, -4, -3, -2, -1, 0, 1, 2, 3].forEach(e => [1, 2, 5].forEach(k => STD.push(+(k * Math.pow(10, e)).toPrecision(3))));
 
   /**
    * Legge un numero scritto all'italiana o all'inglese.
@@ -56,10 +56,12 @@
   }
 
   /* ---------- Turbo: calibrazione ---------- */
-  // p: {dir, K, m (NaN = auto), fx, fut, spot, undFut, bid, ask}
+  // p: {dir, K, m (NaN = auto), fx, fut, spot, undFut, fxU, bid, ask}
+  // fxU = il sottostante è il cambio EUR/USD: la conversione in euro usa il cambio stesso
   function calib(p) {
-    const S = p.undFut ? p.fut : p.spot;
-    const base = p.undFut ? 0 : p.fut - p.spot;
+    const S = p.undFut || p.fxU ? p.fut : p.spot;
+    p = Object.assign({}, p, { fx: p.fxU ? S : p.fx });
+    const base = p.undFut || p.fxU ? 0 : p.fut - p.spot;
     const sg = sgnOf(p.dir);
     const d = sg * (S - p.K);
     const out = { S, base, d, ok: false };
@@ -83,18 +85,23 @@
     return out;
   }
 
-  // c: {dir, K, B, m, fx, offset, base}; level = livello sul grafico (future)
+  // c: {dir, K, B, m, fx, fxU, offset, base}; level = livello sul grafico (future)
   function certAt(level, c) {
     const spot = level - c.base;
     const sg = sgnOf(c.dir);
     const d = sg * (spot - c.K);
     const ko = sg === -1 ? spot >= c.B : spot <= c.B;
     if (ko || !(d > 0)) return { spot, ko: true, price: 0, distB: 0 };
-    const price = Math.max(0, d * c.m / c.fx + c.offset);
+    const fx = c.fxU ? spot : c.fx;
+    const price = Math.max(0, d * c.m / fx + c.offset);
     return { spot, ko: false, price, distB: Math.abs(c.B - spot) / spot };
   }
 
   function levelFromCert(price, c) {
+    if (c.fxU) {
+      const spot = c.K / (1 - sgnOf(c.dir) * (price - c.offset) / c.m);
+      return { spot, fut: spot + c.base };
+    }
     const d = (price - c.offset) * c.fx / c.m;
     const spot = c.K + sgnOf(c.dir) * d;
     return { spot, fut: spot + c.base };
@@ -144,10 +151,11 @@
   // u: valori numerici del modulo {K, B, fx, fut, spot, bid}
   function updatePreview(mode, cur, u) {
     const sg = sgnOf(cur.dir);
-    const fx = u.fx > 0 ? u.fx : cur.fx;
-    const hasFut = fin(u.fut), hasSpot = cur.undFut || fin(u.spot);
-    const base = hasFut && hasSpot ? (cur.undFut ? 0 : u.fut - u.spot) : cur.base;
-    const S = hasFut && hasSpot ? (cur.undFut ? u.fut : u.spot) : NaN;
+    const und = cur.undFut || cur.fxU;
+    const hasFut = fin(u.fut), hasSpot = und || fin(u.spot);
+    const base = hasFut && hasSpot ? (und ? 0 : u.fut - u.spot) : cur.base;
+    const S = hasFut && hasSpot ? (und ? u.fut : u.spot) : NaN;
+    const fx = cur.fxU ? (fin(S) ? S : cur.fx) : (u.fx > 0 ? u.fx : cur.fx);
     const r = { K: cur.K, B: cur.B, fx, base, offset: cur.offset, m: cur.m, ok: false };
 
     if (mode === 'esatto') {
@@ -157,7 +165,7 @@
       if (fin(S) && fin(u.bid)) r.offset = u.bid - sg * (S - r.K) * cur.m / fx;
     } else {
       if (!(fin(S) && fin(u.bid))) {
-        r.err = cur.undFut ? 'Inserisci future e prezzo bid' : 'Inserisci future, spot e prezzo bid';
+        r.err = cur.fxU ? 'Inserisci EUR/USD e prezzo bid' : cur.undFut ? 'Inserisci future e prezzo bid' : 'Inserisci future, spot e prezzo bid';
         return r;
       }
       if (cur.openEnd) {
@@ -170,6 +178,31 @@
     }
     r.ok = true;
     return r;
+  }
+
+  /* ---------- Commissioni e importo ---------- */
+  // commissione di un ordine: gratis sopra la soglia (PRIME+), altrimenti fissa
+  function commFor(value, comm, freeAbove) {
+    if (!fin(comm)) return 0;
+    if (fin(freeAbove) && freeAbove > 0 && fin(value) && value >= freeAbove) return 0;
+    return comm;
+  }
+  // pezzi acquistabili con un importo, commissione compresa
+  function qtyFromAmount(amount, ask, comm, freeAbove) {
+    if (!(amount > 0 && ask > 0)) return NaN;
+    let q = Math.floor(amount / ask + 1e-9);
+    const c = commFor(q * ask, comm, freeAbove);
+    if (c > 0) q = Math.floor((amount - c) / ask + 1e-9);
+    return Math.max(0, q);
+  }
+
+  /* ---------- Copertura ---------- */
+  // V: valore in € della posizione da coprire; pct: 0..1; beta: rapporto; S: sottostante ora;
+  // fx: cambio ora; m: multiplo  -> pezzi del turbo
+  function hedgeQty(V, pct, beta, S, fx, m) {
+    if (!(V > 0 && S > 0 && fx > 0 && m > 0)) return NaN;
+    const units = V * pct * beta * fx / S;
+    return units / m;
   }
 
   /* ---------- Formattazione ---------- */
@@ -213,7 +246,7 @@
 
   const api = {
     parseNum, roundStd, sgnOf, etfConvert, calib, certAt, levelFromCert, costs,
-    ptsDayFromRate, finMeasured, strikeEst, updatePreview,
+    ptsDayFromRate, finMeasured, strikeEst, updatePreview, commFor, qtyFromAmount, hedgeQty,
     fmt, fmtLvl, fmtCert, fmtPct, fmtEur, fmtMult, toField
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
