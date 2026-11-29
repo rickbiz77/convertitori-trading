@@ -1,6 +1,6 @@
 /* Convertitori Trading — funziona anche offline.
    Ad ogni nuova versione cambia il numero qui sotto. */
-const CACHE = 'convertitori-v7';
+const CACHE = 'convertitori-v8';
 const FILES = ['./', 'index.html', 'app.js', 'calc.js', 'manifest.json', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
 
 self.addEventListener('install', e => {

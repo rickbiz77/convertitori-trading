@@ -448,9 +448,10 @@
       const v = N(l.v, ref);
       if (!fin(v)) return;
       const x = C.certAt(v, cv);
-      const gross = (x.price - car) * q;
-      const costs = commBuy(n, car * q) + (x.ko ? 0 : commSell(n, x.price * q)) + finCost;
-      const net = gross - costs;
+      // netto = vendi al bid, hai comprato al carico; lo spread è mostrato tra i costi
+      const net = (x.price - car) * q - commBuy(n, car * q) - (x.ko ? 0 : commSell(n, x.price * q)) - finCost;
+      const costs = commBuy(n, car * q) + (x.ko ? 0 : commSell(n, x.price * q) + k.spreadCost) + finCost;
+      const gross = net + costs;
       rows.push({ type: l.type, v, ko: x.ko, gross, costs, net, pct: net / (car * q) });
     });
     if (!rows.length) return '<div class="small" style="margin-top:8px">Inserisci stop e take profit in "Stop / TP" per vedere quanto guadagni e quanto perdi.</div>';
@@ -465,7 +466,7 @@
         '<span class="' + cls(x.gross) + '">' + (x.ko ? 'KO ' : '') + f0(x.gross) + '</span><span class="mut">' + f0(-x.costs) + '</span>' +
         '<span class="r ' + cls(x.net) + '" style="font-weight:600">' + f0(x.net) + '<br><span style="font-weight:400;font-size:11px">' + C.fmtPct(x.pct, 1) + '</span></span></div>';
     });
-    h += '<div class="small">Importi in €. Lordo = (prezzo al livello − carico) × pezzi. Costi = commissioni + finanziamento dei giorni di tenuta' +
+    h += '<div class="small">Importi in €. Lordo = movimento del certificato senza costi. Costi = spread + commissioni + finanziamento dei giorni di tenuta' +
       (c.openEnd && k.fin == null ? ' (finanziamento non incluso: ' + (n.days > 0 ? 'da misurare' : 'mancano i giorni') + ')' : '') + '.</div>';
     // rischio / rendimento
     const stop = rows.find(x => /stop/i.test(x.type));
