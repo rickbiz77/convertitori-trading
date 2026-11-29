@@ -214,7 +214,7 @@
   function fmtLvl(n) {
     if (!fin(n)) return '—';
     const a = Math.abs(n);
-    const d = a >= 1000 ? 1 : a >= 10 ? 2 : 4;
+    const d = a >= 1000 ? 1 : a >= 10 ? 2 : 5;
     return n.toLocaleString(LOC, { maximumFractionDigits: d });
   }
   function fmtCert(n) {

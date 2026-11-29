@@ -290,6 +290,14 @@
     h += '<div class="tbl" id="o_utab"></div><div class="warn" id="o_uerr"></div>' +
       '<button class="btn" data-act="u:apply" id="b_apply">Applica aggiornamento</button>' +
       '<div class="small mono" id="o_hist" style="line-height:1.6"></div></div>';
+    if (c.openEnd) {
+      h += '<div class="card"><div class="ttl">Aggiungi strike passato</div>' +
+        '<div class="small">Per misurare subito il finanziamento: nel KID trovi "Strike alla data del KID" e la data del documento.</div>' +
+        '<div class="g2"><label class="f"><span class="lh"><span>Data</span></span><input class="in" type="date" data-k="u.hd" value="' + esc(U.hd || '') + '"></label>' +
+        field('Strike a quella data', 'u.hk', U.hk) + '</div>' +
+        '<div class="warn" id="o_herr"></div>' +
+        '<button class="btn2" data-act="h:add" style="height:44px">Aggiungi allo storico</button></div>';
+    }
     return h;
   }
 
@@ -460,10 +468,11 @@
     const n = nums(c);
     const cv = conv(c);
     const h0 = c.hist[0], hl = lastH(c);
+    const hOpen = c.hist.find(x => x.mode === 'iniziale') || h0;
     setH('o_sinfo', (n.qty > 0 ? C.fmt(n.qty, 0) + ' pz' : '— pz') +
       ' · carico ' + (fin(n.carico) ? C.fmtCert(n.carico) : fin(n.ask) ? C.fmtCert(n.ask) : '—') +
-      (h0 ? ' · aperto ' + dayStr(h0.t) : ''));
-    setT('o_k0', h0 ? C.fmtLvl(h0.K) : (fin(n.K) ? C.fmtLvl(n.K) : '—'));
+      (hOpen ? ' · aperto ' + dayStr(hOpen.t) : ''));
+    setT('o_k0', hOpen ? C.fmtLvl(hOpen.K) : (fin(n.K) ? C.fmtLvl(n.K) : '—'));
     const fi = finInfo(c);
     if (!c.openEnd) {
       setT('o_kest', fin(n.K) ? C.fmtLvl(n.K) : '—'); setH('o_kd', ''); setH('o_fin', '');
@@ -519,9 +528,22 @@
 
   function histHtml(c) {
     if (!c.hist.length) return '';
-    return '<div class="ttl" style="margin:4px 0 2px">Storico</div>' + c.hist.map(x =>
-      dayStr(x.t) + ' · ' + (x.mode === 'iniziale' ? 'apertura' : x.mode) + ' · strike ' + C.fmtLvl(x.K) + (c.barrEq ? '' : ' / barr. ' + C.fmtLvl(x.B))
-    ).slice().reverse().join('<br>');
+    return '<div class="ttl" style="margin:4px 0 2px">Storico</div>' + c.hist.map((x, i) =>
+      '<div class="rowsb"><span>' + dayStr(x.t) + ' · ' + (x.mode === 'iniziale' ? 'apertura' : x.mode) + ' · strike ' + C.fmtLvl(x.K) +
+      (c.barrEq ? '' : ' / barr. ' + C.fmtLvl(x.B)) + '</span><button class="del" style="height:32px" data-act="h:del:' + i + '" aria-label="Elimina lettura">×</button></div>'
+    ).reverse().join('');
+  }
+  function addPastStrike(c) {
+    const t = Date.parse((U.hd || '') + 'T12:00:00');
+    const n = nums(c);
+    const K = N(U.hk, n.K || n.fut);
+    const err = !fin(t) ? 'Scegli la data.' : t > Date.now() ? 'La data deve essere passata.' : !fin(K) ? 'Inserisci lo strike.' : '';
+    if (err) { setT('o_herr', err); return; }
+    c.hist.push({ t, K, B: c.barrEq ? K : K + ((fin(n.B) ? n.B : n.K) - n.K), mode: 'passato' });
+    c.hist.sort((a, b) => a.t - b.t);
+    U = {};
+    save();
+    render();
   }
 
   function outHedge(c) {
@@ -711,6 +733,14 @@
       case 'u':
         if (a[1] === 'apply' && c) applyUpdate(c);
         return;
+      case 'h':
+        if (!c) return;
+        if (a[1] === 'add') { addPastStrike(c); return; }
+        if (a[1] === 'del') {
+          if (!confirm('Eliminare questa lettura dello strike?')) return;
+          c.hist.splice(+a[2], 1);
+        }
+        break;
       default: return;
     }
     save();
