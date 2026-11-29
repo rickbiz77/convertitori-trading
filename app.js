@@ -232,7 +232,7 @@
       field('Comm. acq. €', 'c.cb', c.cb, { ph: commPh() }) + field('Comm. vend. €', 'c.cs', c.cs, { ph: commPh() }) +
       (c.openEnd ? field('Finanziamento %/anno (facolt.)', 'c.rate', c.rate, { ph: 'vuoto = da misurare' }) + field('Giorni tenuta', 'c.days', c.days, { mode: 'numeric' }) : '') +
       '</div><div class="small" id="o_qty"></div></div>';
-    h += '<div class="card cost"><div class="ttl">Costo reale</div><div id="o_cost" style="display:flex;flex-direction:column;gap:6px"></div></div>';
+    h += '<div class="card cost"><div class="ttl">Costi e risultato</div><div id="o_cost" style="display:flex;flex-direction:column;gap:6px"></div></div>';
     return h;
   }
 
@@ -432,7 +432,64 @@
     const dec = bp >= 10 ? 0 : bp >= 1 ? 2 : bp >= 0.01 ? 4 : 5;
     h += '<div class="be"><div class="cl"><span>Break-even</span><span class="mono">' + C.fmtLvl(k.beFut) + '</span></div>' +
       '<div class="d">' + (c.fxU ? 'L\'EUR/USD' : 'Il future') + ' deve ' + verso + ' di ' + C.fmt(bp, dec) + ' punti solo per ripagare i costi.</div></div>';
+    if (!perPiece) h += resultHtml(c, n, r, k);
     setH('o_cost', h);
+  }
+
+  // risultato netto su stop e TP + rapporto rischio/rendimento senza e con costi
+  function resultHtml(c, n, r, k) {
+    const cv = conv(c) || { dir: c.dir, K: n.K, B: fin(n.B) ? n.B : n.K, m: r.m, fx: n.fx, fxU: !!c.fxU, offset: r.offset, base: r.base };
+    const car = fin(n.carico) ? n.carico : n.ask;
+    const q = n.qty;
+    const ref = n.fut || n.K;
+    const finCost = k.fin || 0;
+    const rows = [];
+    c.lv.forEach(l => {
+      const v = N(l.v, ref);
+      if (!fin(v)) return;
+      const x = C.certAt(v, cv);
+      const gross = (x.price - car) * q;
+      const costs = commBuy(n, car * q) + (x.ko ? 0 : commSell(n, x.price * q)) + finCost;
+      const net = gross - costs;
+      rows.push({ type: l.type, v, ko: x.ko, gross, costs, net, pct: net / (car * q) });
+    });
+    if (!rows.length) return '<div class="small" style="margin-top:8px">Inserisci stop e take profit in "Stop / TP" per vedere quanto guadagni e quanto perdi.</div>';
+    const G = '44px 1fr 1fr 0.8fr 1.3fr';
+    const f0 = x => (x > 0.5 ? '+' : x < -0.5 ? '−' : '') + C.fmt(Math.abs(x), 0);
+    const cls = x => (x >= 0 ? 'okc' : 'redc');
+    let h = '<div class="ttl" style="margin-top:10px;color:var(--mut)">Risultato sui tuoi livelli</div>' +
+      '<div class="tr h" style="grid-template-columns:' + G + ';gap:4px;padding:0 6px"><span>Livello</span><span>Grafico</span><span>Lordo</span><span>Costi</span><span class="r">Netto</span></div>';
+    rows.forEach(x => {
+      h += '<div class="tr" style="grid-template-columns:' + G + ';gap:4px;padding:9px 6px;font-size:12px">' +
+        '<span class="' + lvColor(x.type) + '" style="font-family:inherit;font-weight:600">' + esc(x.type) + '</span><span>' + C.fmtLvl(x.v) + '</span>' +
+        '<span class="' + cls(x.gross) + '">' + (x.ko ? 'KO ' : '') + f0(x.gross) + '</span><span class="mut">' + f0(-x.costs) + '</span>' +
+        '<span class="r ' + cls(x.net) + '" style="font-weight:600">' + f0(x.net) + '<br><span style="font-weight:400;font-size:11px">' + C.fmtPct(x.pct, 1) + '</span></span></div>';
+    });
+    h += '<div class="small">Importi in €. Lordo = (prezzo al livello − carico) × pezzi. Costi = commissioni + finanziamento dei giorni di tenuta' +
+      (c.openEnd && k.fin == null ? ' (finanziamento non incluso: ' + (n.days > 0 ? 'da misurare' : 'mancano i giorni') + ')' : '') + '.</div>';
+    // rischio / rendimento
+    const stop = rows.find(x => /stop/i.test(x.type));
+    const tps = rows.filter(x => /tp|target/i.test(x.type));
+    if (!stop || !tps.length) return h + '<div class="small">Per il rapporto rischio/rendimento servono uno Stop e almeno un TP.</div>';
+    const entry = C.levelFromCert(car, cv).fut;
+    const sg = c.dir === 'short' ? -1 : 1;
+    const riskPts = -sg * (stop.v - entry);
+    h += '<div class="ttl" style="margin-top:10px;color:var(--mut)">Rapporto rischio / rendimento</div>' +
+      '<div class="tr h" style="grid-template-columns:44px 1fr 1fr;gap:6px;padding:0 6px"><span></span><span>Senza costi</span><span>Con costi</span></div>';
+    tps.forEach(t => {
+      const rewPts = sg * (t.v - entry);
+      const lordo = riskPts > 0 && rewPts > 0 ? '1 : ' + C.fmt(rewPts / riskPts, 2) : '—';
+      const netto = stop.net < 0 && t.net > 0 ? '1 : ' + C.fmt(t.net / -stop.net, 2) : '—';
+      h += '<div class="tr" style="grid-template-columns:44px 1fr 1fr;gap:6px;padding:9px 6px;font-size:15px">' +
+        '<span class="okc" style="font-family:inherit;font-weight:600;font-size:12px">' + esc(t.type) + '</span><span>' + lordo + '</span>' +
+        '<span class="accc" style="font-weight:700">' + netto + '</span></div>';
+    });
+    if (riskPts <= 0) h += '<div class="warn">Lo stop è dalla parte sbagliata rispetto al prezzo di carico.</div>';
+    if (stop.net < 0) {
+      h += '<div style="font-size:12px;color:var(--tx2);line-height:1.4">Rischi <b class="redc">' + C.fmt(-stop.net, 0) + ' €</b> per guadagnare ' +
+        tps.map(t => '<b class="okc">' + C.fmt(t.net, 0) + ' €</b> (' + esc(t.type) + ')').join(' o ') + ', costi compresi.</div>';
+    }
+    return h;
   }
 
   function outTp(c) {
