@@ -33,6 +33,7 @@
   if (!S.set) S.set = defaults().set;
   S.certs.forEach(c => { const d = newCert(); Object.keys(d).forEach(k => { if (c[k] === undefined) c[k] = d[k]; }); });
   let U = {}; // bozza del modulo "Aggiorna strike" (non salvata)
+  let syncQ = false; // la Copertura scrive i pezzi in Setup quando cambi i suoi campi
 
   function save() {
     try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* spazio pieno o privato */ }
@@ -385,6 +386,8 @@
     // quantità da importo
     const iq = $('i_qty');
     if (iq) iq.placeholder = n.qtyAuto && fin(n.qty) ? String(n.qty) : '';
+    const ia = $('i_amt');
+    if (ia) ia.placeholder = n.qtyIn > 0 && n.ask > 0 ? C.toField(n.qtyIn * n.ask, 2) : '';
     setH('o_qty', n.qtyAuto && fin(n.qty)
       ? 'Con ' + C.fmtEur(n.amt) + ' compri <b style="color:var(--tx)">' + n.qty + ' pezzi</b>: ' + C.fmtEur(n.qty * n.ask) + ' + commissione ' + C.fmtEur(commBuy(n, n.qty * n.ask)) + '.'
       : '');
@@ -585,6 +588,8 @@
     // sul cambio il turbo vale (S−K)·m/S: la sensibilità per pezzo è m·K/S², quindi pezzi = V·S/(m·K)
     const raw = c.fxU ? V * pct * S0 / (cv.m * cv.K) : C.hedgeQty(V, pct, beta, S0, fxNow, cv.m);
     const q = Math.max(0, Math.round(raw));
+    if (syncQ && q > 0) { c.qty = String(q); c.amt = ''; save(); }
+    syncQ = false;
     const ask = n.ask;
     const spend = q * ask;
     const cb = commBuy(n, spend);
@@ -592,7 +597,9 @@
       '<div class="cl"><span>Costo (' + q + ' × ' + C.fmtCert(ask) + ')</span><span class="mono">' + C.fmtEur(spend) + '</span></div>' +
       '<div class="cl"><span>Commissione acquisto</span><span class="mono">' + C.fmtEur(cb) + '</span></div>' +
       '<div class="small">Copri ' + C.fmt(pct * 100, 0) + '% di ' + C.fmtEur(V) + (beta !== 1 ? ' con rapporto ' + C.fmt(beta, 2) : '') +
-      '. Pezzi esatti: ' + C.fmt(raw, 2) + ' (arrotondati).</div>';
+      '. Pezzi esatti: ' + C.fmt(raw, 2) + ' (arrotondati).</div>' +
+      (String(q) === String(c.qty).trim() ? '<div class="small okc">Quantità ' + q + ' inserita anche in Setup.</div>'
+        : '<div class="small">In Setup la quantità è ' + (n.qty > 0 ? C.fmt(n.qty, 0) : 'vuota') + ': la cambi lì, o modifica un campo qui sopra per riportarla a ' + q + '.</div>');
     if (c.dir !== 'short' && !c.fxU) h += '<div class="warn">Questo è un turbo long: copre una posizione short, non un ETF in portafoglio.</div>';
     setH('o_hbuy', h);
     // tabella sui livelli
@@ -669,6 +676,7 @@
     // importo e quantità si escludono: se ne scrivi uno, l'altro si svuota
     if (c && k === 'c.amt' && el.value.trim()) { c.qty = ''; const q = $('i_qty'); if (q) q.value = ''; }
     if (c && k === 'c.qty' && el.value.trim()) { c.amt = ''; const a = $('i_amt'); if (a) a.value = ''; }
+    if (c && (k === 'c.hv' || k === 'c.hp' || k === 'c.hr')) syncQ = true;
     if (c && CAL_KEYS.includes(k)) recal(c);
     save();
     outputs();
