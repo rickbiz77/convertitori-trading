@@ -205,6 +205,100 @@
     return units / m;
   }
 
+
+  /* =====================================================================
+     MODELLO v9: strike dal KID + barriera dal broker + prezzo del grafico
+     ===================================================================== */
+  // p: {dir, kind:'turbo'|'mini', und:'index'|'commodity'|'fx', B, kidK, kidB, bid, ask, F, U, baseOverride}
+  function model(p) {
+    const sg = sgnOf(p.dir);
+    const r = { ok: false, err: [] };
+    const fxU = p.und === 'fx';
+    let base = 0;
+    if (!fxU) {
+      if (fin(p.baseOverride)) base = p.baseOverride;
+      else if (fin(p.U) && p.U > 0) base = p.F - p.U;
+    }
+    r.base = base;
+    const S = p.F - base;
+    r.S = S;
+    let K = p.B;
+    if (p.kind === 'mini') K = (fin(p.kidK) && fin(p.kidB)) ? p.kidK + (p.B - p.kidB) : NaN;
+    r.K = K; r.B = p.B;
+    if (!fin(p.B) || !fin(p.F) || !(p.bid > 0) || !fin(p.ask) || p.ask < p.bid || !fin(K)) return r;
+    const d = sg * (S - K);
+    r.d = d;
+    if (!(d > 0) || sg * (S - p.B) <= 0) { r.err.push('ko'); return r; }
+    const mid = (p.bid + p.ask) / 2, hs = (p.ask - p.bid) / 2;
+    r.mid = mid; r.hs = hs; r.fxU = fxU; r.offset = 0; r.learned = false;
+    if (fxU) {
+      // sul cambio il multiplo è un numero tondo (es. 100): lo arrotondo e il resto è il premio dell'emittente
+      const raw = mid * S / d, st = roundStd(raw);
+      r.m = st.dev < 0.05 ? st.v : raw;
+      r.offset = mid - d * r.m / S;
+      r.perPoint = r.m * K / (S * S);
+    } else if (fin(p.slopeOverride) && p.slopeOverride > 0) {
+      // sensibilità imparata da due aggiornamenti: separa il premio dal movimento
+      r.slope = p.slopeOverride; r.offset = mid - d * r.slope; r.learned = true; r.perPoint = r.slope;
+    } else { r.slope = mid / d; r.perPoint = r.slope; }
+    r.lev = S / d;
+    r.dist = sg * (S - p.B) / S;
+    const fairAtS = Sl => { const dl = sg * (Sl - K); return (fxU ? dl * r.m / Sl : dl * r.slope) + r.offset; };
+    r.priceAt = Fl => {
+      const Sl = Fl - base;
+      if (sg * (Sl - p.B) <= 0) {
+        // knock-out: turbo = 0, mini = valore residuo stimato alla barriera
+        const res = p.kind === 'mini' ? Math.max(0, fairAtS(p.B) - hs) : 0;
+        return { ko: true, price: res, spot: Sl, distB: 0 };
+      }
+      return { ko: false, price: Math.max(0, fairAtS(Sl) - hs), spot: Sl, distB: sg * (Sl - p.B) / Sl };
+    };
+    r.levelFromPrice = price => {
+      const fair = price + hs - r.offset;
+      const Sl = fxU ? K / (1 - sg * fair / r.m) : K + sg * fair / r.slope;
+      return { spot: Sl, F: Sl + base };
+    };
+    r.ok = true;
+    return r;
+  }
+
+  // Finanziamento dalle letture dello strike [{t, K}], esclusi i salti (rollover, dividendi)
+  function finFromReadings(readings, dir) {
+    const h = (readings || []).filter(x => fin(x.K) && fin(x.t)).slice().sort((a, b) => a.t - b.t);
+    if (h.length < 2) return null;
+    const sg = sgnOf(dir);
+    let pts = 0, days = 0; const jumps = [];
+    for (let i = 1; i < h.length; i++) {
+      const dd = (h[i].t - h[i - 1].t) / 864e5;
+      if (dd <= 0) continue;
+      const dK = h[i].K - h[i - 1].K;
+      // salto: più dello 0,2% in meno di 5 giorni (= oltre il 15% annuo) -> non è finanziamento
+      if (Math.abs(dK) / h[i - 1].K > 0.002 && dd < 5) { jumps.push({ t: h[i].t, dK }); continue; }
+      pts += sg * dK; days += dd;
+    }
+    if (days < 1) return { jumps, ptsDay: null };
+    const ptsDay = pts / days;
+    const ratePct = ptsDay * 360 / h[0].K * 100;
+    return { ptsDay, ratePct, days, from: h[0], to: h[h.length - 1], jumps, anom: Math.abs(ratePct) > 15 };
+  }
+
+  // Wall Street aperta? (orario di New York, lun-ven 9:30-16:00)
+  function nyOpen(t) {
+    try {
+      const f = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', hour: 'numeric', minute: 'numeric', hour12: false });
+      const parts = {}; f.formatToParts(new Date(t)).forEach(x => { parts[x.type] = x.value; });
+      if (parts.weekday === 'Sat' || parts.weekday === 'Sun') return false;
+      const mins = (+parts.hour % 24) * 60 + (+parts.minute);
+      return mins >= 570 && mins < 960;
+    } catch (e) { return true; }
+  }
+
+  // Copertura: pezzi per coprire V € (ETF sullo stesso indice, o esposizione in USD se cambio)
+  function hedgePieces(V, pct, beta, S, perPoint) {
+    if (!(V > 0 && S > 0 && perPoint > 0)) return NaN;
+    return V * pct * beta / (S * perPoint);
+  }
+
   /* ---------- Formattazione ---------- */
   const LOC = 'it-IT';
   function fmt(n, dec) {
@@ -247,6 +341,7 @@
   const api = {
     parseNum, roundStd, sgnOf, etfConvert, calib, certAt, levelFromCert, costs,
     ptsDayFromRate, finMeasured, strikeEst, updatePreview, commFor, qtyFromAmount, hedgeQty,
+    model, finFromReadings, nyOpen, hedgePieces,
     fmt, fmtLvl, fmtCert, fmtPct, fmtEur, fmtMult, toField
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
