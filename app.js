@@ -19,7 +19,7 @@
     qty: '', amt: '', carico: '', cb: '', cs: '', rate: '', days: '',
     rev: '', hv: '', hp: '100', hr: '1',
     lv: [{ type: 'Stop', v: '' }, { type: 'TP', v: '' }],
-    hist: [], lastBase: null, needsReview: false
+    hist: [], trades: [], lastBase: null, needsReview: false
   });
 
   const defaults = () => ({
@@ -53,6 +53,11 @@
   }
   S.certs = S.certs.map(migrate);
   let U = {};        // modulo "Aggiorna" (non salvato)
+  let unlocked = false;
+  let PZ = null;        // riquadro "± pezzi" aperto (non salvato)
+  const isSaved = c => c.hist.some(x => x.src === 'apertura' || x.src === 'agg'); // Setup sbloccato con "Correggi" (si richiude cambiando pagina)
+  // posizione salvata = c'è già un'istantanea di apertura o un aggiornamento
+  const isLocked = c => !unlocked && c.hist.some(x => x.src === 'apertura' || x.src === 'agg');
   let syncQ = false; // la Copertura scrive i pezzi in Setup
 
   function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* pieno o privato */ } }
@@ -68,7 +73,7 @@
 
   function inp(key, val, o) {
     o = o || {};
-    return '<input class="in" data-k="' + key + '" value="' + esc(val) + '"' + (o.type ? ' type="' + o.type + '"' : ' inputmode="' + (o.mode || 'decimal') + '"') +
+    return '<input class="in' + (o.ro ? ' ro' : '') + '" data-k="' + key + '" value="' + esc(val) + '"' + (o.ro ? ' readonly tabindex="-1"' : '') + (o.type ? ' type="' + o.type + '"' : ' inputmode="' + (o.mode || 'decimal') + '"') +
       (o.ph ? ' placeholder="' + esc(o.ph) + '"' : '') + (o.id ? ' id="' + o.id + '"' : '') + (o.bad ? ' style="border-color:var(--red)"' : '') +
       ' autocomplete="off" autocorrect="off" spellcheck="false">';
   }
@@ -274,35 +279,41 @@
   }
 
   function vSetup(c) {
-    let h = '<div class="card"><div class="rowsb"><div class="ttl">Certificato</div>' +
+    const L = isLocked(c), saved = c.hist.some(x => x.src === 'apertura' || x.src === 'agg'), ro = { ro: L };
+    const lk = (o) => Object.assign({}, o || {}, ro);
+    let h = '';
+    if (saved) h += L
+      ? '<div class="lockbar"><span>🔒 Dati bloccati. I prezzi nuovi si mettono in <b>Aggiorna</b>.</span><button data-act="lock:open">Correggi</button></div>'
+      : '<div class="lockbar open"><span>✏️ Stai correggendo i dati. Le correzioni non entrano nello storico.</span><button data-act="lock:close">Fatto</button></div>';
+    h += '<div class="card' + (L ? ' locked' : '') + '"><div class="rowsb"><div class="ttl">Certificato</div>' +
       '<div class="seg in-card" style="grid-template-columns:repeat(2,auto)">' +
       '<button data-act="c:dir:long" class="' + (c.dir === 'long' ? 'on long' : '') + '" style="padding:0 14px">Long</button>' +
       '<button data-act="c:dir:short" class="' + (c.dir === 'short' ? 'on short' : '') + '" style="padding:0 14px">Short</button></div></div>';
     h += segBtns('c:kind', c.kind, [['turbo', 'Turbo'], ['mini', 'Mini-Future']]);
     h += '<div class="small" style="margin-bottom:-4px">Tipo di sottostante</div>' + segBtns('c:und', c.und, [['index', 'Indice'], ['commodity', 'Materia prima'], ['fx', 'Cambio']]);
     h += sub2('DAL KID') + '<div class="g2">' +
-      field('Strike alla data del KID', 'c.kidK', c.kidK) +
-      (c.kind === 'mini' ? field('Barriera alla data del KID', 'c.kidB', c.kidB) : '') +
-      field('Data del KID', 'c.kidDate', c.kidDate, { type: 'date', cls: c.kind === 'mini' ? 's2' : '' }) + '</div>';
+      field('Strike alla data del KID', 'c.kidK', c.kidK, lk()) +
+      (c.kind === 'mini' ? field('Barriera alla data del KID', 'c.kidB', c.kidB, lk()) : '') +
+      field('Data del KID', 'c.kidDate', c.kidDate, lk({ type: 'date', cls: c.kind === 'mini' ? 's2' : '' })) + '</div>';
     h += sub2('DAL BROKER (pagina del certificato)') + '<div class="g2">' +
-      field('Barriera KO' + tsLab(c, 'B'), 'c.B', c.B, { cls: 's2' }) +
-      field('Vendi' + tsLab(c, 'bid'), 'c.bid', c.bid) + field('Acquista' + tsLab(c, 'ask'), 'c.ask', c.ask) + '</div>';
+      field('Barriera KO' + tsLab(c, 'B'), 'c.B', c.B, lk({ cls: 's2' })) +
+      field('Vendi' + tsLab(c, 'bid'), 'c.bid', c.bid, lk()) + field('Acquista' + tsLab(c, 'ask'), 'c.ask', c.ask, lk()) + '</div>';
     h += sub2('DAL GRAFICO') + '<div class="g2">' +
-      field('Prezzo adesso sul tuo grafico' + tsLab(c, 'F'), 'c.F', c.F, { cls: c.und === 'fx' ? 's2' : '' }) +
-      (c.und === 'index' ? field('Spot dell\'indice (es. NDX)' + tsLab(c, 'U'), 'c.U', c.U) : '') +
-      (c.und === 'commodity' ? field('Sottostante del certificato' + tsLab(c, 'U'), 'c.U', c.U, { ph: 'se diverso dal grafico' }) : '') + '</div>' +
+      field('Prezzo adesso sul tuo grafico' + tsLab(c, 'F'), 'c.F', c.F, lk({ cls: c.und === 'fx' ? 's2' : '' })) +
+      (c.und === 'index' ? field('Spot dell\'indice (es. NDX)' + tsLab(c, 'U'), 'c.U', c.U, lk()) : '') +
+      (c.und === 'commodity' ? field('Sottostante del certificato' + tsLab(c, 'U'), 'c.U', c.U, lk({ ph: 'se diverso dal grafico' })) : '') + '</div>' +
       (c.und === 'commodity' ? '<div class="small">Solo se il certificato usa un\'altra scadenza del future (es. WTI Febbraio 2027 = CLG2027 su TradingView). Se il tuo grafico è già su quella, lascia vuoto.</div>' : '');
     h += '<div class="kp"><div class="k">Dist. KO<b id="o_dist">—</b></div><div class="k">Leva<b id="o_lev">—</b></div><div class="k">Spread<b id="o_spr">—</b></div></div>' +
       '<div id="o_err" class="warnbox"></div>' +
       '<div id="o_fin" class="k" style="font-size:12px"></div></div>';
 
-    h += '<div class="card"><div class="ttl">Posizione</div><div class="g3">' +
-      field('Pezzi', 'c.qty', c.qty, { mode: 'numeric', id: 'i_qty' }) +
-      field('o Costo acq. ora €', 'c.amt', c.amt, { id: 'i_amt' }) +
-      field('Prezzo carico €', 'c.carico', c.carico, { id: 'i_car' }) + '</div><div class="g2">' +
-      field('Comm. acq. €', 'c.cb', c.cb, { ph: commPh() }) + field('Comm. vend. €', 'c.cs', c.cs, { ph: commPh() }) +
-      field('Finanziamento %/anno (facolt.)', 'c.rate', c.rate, { ph: 'vuoto = misurato' }) + field('Giorni tenuta', 'c.days', c.days, { mode: 'numeric' }) +
-      '</div><div class="small" id="o_qty"></div></div>';
+    h += '<div class="card"><div class="ttl">Posizione</div><div class="g3' + (L ? ' locked' : '') + '">' +
+      field('Pezzi', 'c.qty', c.qty, lk({ mode: 'numeric', id: 'i_qty' })) +
+      field('o Costo acq. ora €', 'c.amt', c.amt, lk({ id: 'i_amt' })) +
+      field('Prezzo carico €', 'c.carico', c.carico, lk({ id: 'i_car' })) + '</div><div class="g2">' +
+      field('Comm. acq. €', 'c.cb', c.cb, lk({ ph: commPh() })) + field('Comm. vend. €', 'c.cs', c.cs, lk({ ph: commPh() })) +
+      field('Finanziamento %/anno (facolt.)', 'c.rate', c.rate, lk({ ph: 'vuoto = misurato' })) + field('Giorni tenuta', 'c.days', c.days, { mode: 'numeric' }) +
+      '</div><div class="small" id="o_qty"></div>' + (saved ? pzHtml(c) : '') + '</div>';
     h += '<div class="card cost"><div class="ttl">Costi e risultato</div><div id="o_cost" style="display:flex;flex-direction:column;gap:6px"></div></div>';
     return h;
   }
@@ -353,7 +364,7 @@
       field('% da coprire', 'c.hp', c.hp) + (fx ? '<div></div>' : field('Rapporto', 'c.hr', c.hr, { ph: '1' })) + '</div>' +
       '<div class="small">' + (fx ? 'Il valore in euro di quello che hai in dollari.' : 'Rapporto = 1 se l\'ETF segue lo stesso indice del turbo. Se è un indice diverso, metti quanto si muove l\'ETF per ogni 1% dell\'indice (es. 0,8).') + '</div>' +
       '<div id="o_hmiss" class="warnbox"></div></div>';
-    h += '<div class="card cost"><div class="ttl">Da comprare</div><div id="o_hbuy" style="display:flex;flex-direction:column;gap:6px"></div></div>';
+    h += '<div class="card cost"><div class="ttl">' + (isSaved(c) ? 'Pezzi per la copertura' : 'Da comprare') + '</div><div id="o_hbuy" style="display:flex;flex-direction:column;gap:6px"></div>' + (isSaved(c) ? pzHtml(c) : '') + '</div>';
     h += '<div class="card"><div class="ttl">Effetto sui tuoi livelli</div><div class="tbl" id="o_htab"></div>' +
       '<div class="small">Importi in €, turbo al netto di costo e commissioni. I livelli sono quelli di "Stop / TP".</div></div>';
     return h;
@@ -415,6 +426,7 @@
   }
 
   function outSetup(c, M) {
+    pzOut(c);
     const n = M.n;
     setT('o_dist', M.ok ? C.fmt(M.dist * 100, 2) + '%' : '—');
     setT('o_lev', M.ok ? C.fmt(M.lev, 1) + 'x' : '—');
@@ -585,8 +597,13 @@
     // storico
     const rows = c.hist.map((x, i) => ({ x, i })).concat(fin(M.n.kidK) && fin(M.n.kidT) ? [{ x: { t: M.n.kidT, src: 'kid', K: M.n.kidK }, i: -1 }] : [])
       .sort((a, b) => b.x.t - a.x.t);
-    setH('o_hist', rows.length ? rows.map(r => '<div class="rowsb"><span>' + dayStr(r.x.t) + ' · ' + ({ kid: 'KID · strike', apertura: 'apertura · barriera', agg: r.x.newB === false ? 'prezzi · barriera (uguale)' : 'barriera', vecchio: 'vecchia versione · strike' }[r.x.src] || '') + ' ' + C.fmtLvl(r.x.src === 'kid' || r.x.src === 'vecchio' ? r.x.K : r.x.B) +
-      (fin(r.x.bid) ? ' · vendi ' + C.fmtCert(r.x.bid) : '') + '</span>' + (r.i >= 0 ? '<button class="del" style="height:32px" data-act="h:del:' + r.i + '" aria-label="Elimina">×</button>' : '') + '</div>').join('') : 'Nessun dato salvato.');
+    const tr = c.trades || [];
+    const trRows = tr.map((x, i) => '<div class="rowsb"><span>' + dayStr(x.t) + ' · <b class="' + (x.s === '+' ? 'okc' : 'redc') + '">' + (x.s === '+' ? '+' : '−') + x.q + ' pezzi</b> a ' + C.fmtCert(x.p) + '</span>' +
+      (i === tr.length - 1 ? '<button class="btn2" style="height:30px" data-act="pz:undo">Annulla</button>' : '') + '</div>');
+    const allRows = rows.map(r => ({ t: r.x.t, h: null, r })).concat(tr.map((x, i) => ({ t: x.t, h: trRows[i] }))).sort((a, b) => b.t - a.t);
+    const rowH = r => '<div class="rowsb"><span>' + dayStr(r.x.t) + ' · ' + ({ kid: 'KID · strike', apertura: 'apertura · barriera', agg: r.x.newB === false ? 'prezzi · barriera (uguale)' : 'barriera', vecchio: 'vecchia versione · strike' }[r.x.src] || '') + ' ' + C.fmtLvl(r.x.src === 'kid' || r.x.src === 'vecchio' ? r.x.K : r.x.B) +
+      (fin(r.x.bid) ? ' · vendi ' + C.fmtCert(r.x.bid) : '') + '</span>' + (r.i >= 0 ? '<button class="del" style="height:32px" data-act="h:del:' + r.i + '" aria-label="Elimina">×</button>' : '') + '</div>';
+    setH('o_hist', allRows.length ? allRows.map(a => a.h || rowH(a.r)).join('') : 'Nessun dato salvato.');
   }
   function cohHtml(c) {
     const k = coherence(c);
@@ -613,6 +630,56 @@
     void A;
   }
 
+  function hedgeDiff(have, need) {
+    if (!(have > 0)) return '<div class="small">In Setup non ci sono pezzi.</div>';
+    const d = need - have;
+    if (d === 0) return '<div class="small okc">Hai ' + have + ' pezzi: la copertura è giusta ✓</div>';
+    return '<div class="warnbox" style="display:block"><div>Hai <b>' + have + '</b> pezzi, per coprire ne servono <b>' + need + '</b>: ' + (d > 0 ? 'aggiungi ' : 'togli ') + Math.abs(d) + '.</div></div>';
+  }
+
+  /* ---- ± pezzi: aggiunte e riduzioni dopo l'apertura ---- */
+  function pzHtml(c) {
+    if (!PZ) return '<button class="btn2" style="width:100%;margin-top:8px" data-act="pz:open">± pezzi</button>';
+    const n = nums(c);
+    return '<div class="pzbox">' + segBtns('pz:s', PZ.s, [['+', '+ Aggiungi'], ['-', '− Togli']], { '+': 'long', '-': 'short' }) +
+      '<div class="g3">' + field('Pezzi', 'z.q', PZ.q, { mode: 'numeric' }) +
+      field('Prezzo €', 'z.p', PZ.p, { ph: fin(PZ.s === '+' ? n.ask : n.bid) ? C.fmtCert(PZ.s === '+' ? n.ask : n.bid) : '' }) +
+      field('Commiss. €', 'z.cm', PZ.cm, { ph: 'auto' }) + '</div>' +
+      '<div id="o_pz" class="small" style="line-height:1.6"></div>' +
+      '<div class="g2"><button class="btn2" data-act="pz:cancel">Annulla</button><button class="btn" id="b_pz" data-act="pz:ok">Conferma</button></div></div>';
+  }
+  function pzCalc(c) {
+    const n = nums(c), q0 = Math.round(n.qty), car0 = n.car, q = N(PZ.q);
+    const p = String(PZ.p || '').trim() ? N(PZ.p, 'dec') : (PZ.s === '+' ? n.ask : n.bid);
+    if (!(q0 > 0) || !fin(car0)) return { err: 'In Setup mancano pezzi o prezzo di carico.' };
+    if (!(q > 0) || q !== Math.round(q)) return { err: 'Scrivi quanti pezzi.' };
+    if (!(p > 0)) return { err: 'Scrivi il prezzo.' };
+    const cm = String(PZ.cm || '').trim() ? N(PZ.cm, 'dec') : C.commFor(q * p, n.comm, n.free);
+    const cb0 = commBuy(n, car0 * q0);
+    if (PZ.s === '+') {
+      const nq = q0 + q;
+      return { q, p, cm, q0, nq, car: (q0 * car0 + q * p) / nq, cb: cb0 + cm };
+    }
+    if (q >= q0) return { err: 'Hai ' + q0 + ' pezzi: puoi toglierne al massimo ' + (q0 - 1) + '. Per chiudere tutto elimina la scheda.' };
+    const nq = q0 - q;
+    return { q, p, cm, q0, nq, car: car0, cb: cb0 * nq / q0, real: (p - car0) * q - cm - cb0 * q / q0 };
+  }
+  function pzOut(c) {
+    if (!PZ || !$('o_pz')) return;
+    const r = pzCalc(c), b = $('b_pz');
+    if (b) b.disabled = !!r.err;
+    if (r.err) return setH('o_pz', '<span class="redc">' + esc(r.err) + '</span>');
+    setH('o_pz', 'Pezzi: ' + r.q0 + ' → <b style="color:var(--tx)">' + r.nq + '</b> · Carico: <b style="color:var(--tx)">' + C.fmtCert(r.car) + '</b> · Commissione: ' + eur(r.cm) +
+      (fin(r.real) ? '<br>Risultato dei pezzi tolti: <b class="' + (r.real >= 0 ? 'okc' : 'redc') + '">' + C.fmtEur(r.real, true) + '</b>' : ''));
+  }
+  function pzConfirm(c) {
+    const r = pzCalc(c); if (r.err) return;
+    c.trades = c.trades || [];
+    c.trades.push({ t: Date.now(), s: PZ.s, q: r.q, p: r.p, cm: r.cm, prev: { qty: c.qty, amt: c.amt, carico: c.carico, cb: c.cb } });
+    c.qty = String(r.nq); c.amt = ''; c.carico = C.toField(r.car, 4); c.cb = C.toField(r.cb, 2);
+    PZ = null;
+  }
+
   function outHedge(c, M) {
     const n = M.n, fx = c.und === 'fx';
     const V = N(c.hv), pct = fin(N(c.hp, 'dec')) ? N(c.hp, 'dec') / 100 : 1;
@@ -621,15 +688,19 @@
     setH('o_hmiss', '');
     if (!(V > 0)) { setH('o_hbuy', '<div class="small">' + (fx ? 'Inserisci l\'esposizione in dollari, in euro.' : 'Inserisci il valore in euro dell\'ETF da coprire.') + '</div>'); setH('o_htab', ''); return; }
     const raw = C.hedgePieces(V, pct, beta, M.S, M.perPoint), q = Math.max(0, Math.round(raw));
-    if (syncQ && q > 0) { c.qty = String(q); c.amt = ''; save(); }
+    const saved = isSaved(c);
+    if (syncQ && q > 0 && !saved) { c.qty = String(q); c.amt = ''; save(); }
     syncQ = false;
     const spend = q * n.ask, cb = commBuy(n, spend);
     let h = '<div class="cl"><span>Pezzi da comprare</span><span class="mono" style="font-size:17px;font-weight:700;color:var(--tx)">' + q + '</span></div>' +
       '<div class="cl"><span>Costo (' + q + ' × ' + C.fmtCert(n.ask) + ')</span><span class="mono">' + eur(spend) + '</span></div>' +
       '<div class="cl"><span>Commissione acquisto</span><span class="mono">' + eur(cb) + '</span></div>' +
       '<div class="small">Copri ' + C.fmt(pct * 100, 0) + '% di ' + eur(V) + (beta !== 1 ? ' con rapporto ' + C.fmt(beta, 2) : '') + '. Pezzi esatti: ' + C.fmt(raw, 2) + ' (arrotondati).</div>' +
-      (String(q) === String(c.qty).trim() ? '<div class="small okc">Quantità ' + q + ' inserita anche in Setup.</div>' : '<div class="small">In Setup i pezzi sono ' + (n.qty > 0 ? C.fmt(n.qty, 0) : 'vuoti') + ': li cambi lì, o modifica un campo qui sopra per riportarli a ' + q + '.</div>');
+      (saved ? hedgeDiff(n.qty, q)
+        : String(q) === String(c.qty).trim() ? '<div class="small okc">Quantità ' + q + ' inserita anche in Setup.</div>' : '<div class="small">In Setup i pezzi sono ' + (n.qty > 0 ? C.fmt(n.qty, 0) : 'vuoti') + ': li cambi lì, o modifica un campo qui sopra per riportarli a ' + q + '.</div>');
+    if (saved) h = h.replace('Pezzi da comprare', 'Pezzi che servono');
     setH('o_hbuy', h);
+    pzOut(c, M);
     const posSg = fx ? (c.dir === 'long' ? 1 : -1) : (c.dir === 'short' ? 1 : -1);
     let t = '<div class="tr h" style="grid-template-columns:52px 1fr 1fr 1fr 1fr"><span>Livello</span><span>Grafico</span><span>' + (fx ? 'Cambio' : 'ETF') + '</span><span>Turbo</span><span class="r">Netto</span></div>', any = false;
     c.lv.forEach(l => {
@@ -661,7 +732,7 @@
   /* ================= Eventi ================= */
   function setPath(key, val) {
     const p = key.split('.');
-    let o = p[0] === 'etf' ? S.etf : p[0] === 'c' ? cert() : p[0] === 'u' ? U : p[0] === 's' ? S.set : null;
+    let o = p[0] === 'etf' ? S.etf : p[0] === 'c' ? cert() : p[0] === 'u' ? U : p[0] === 'z' ? PZ : p[0] === 's' ? S.set : null;
     if (!o) return;
     for (let i = 1; i < p.length - 1; i++) o = o[p[i]];
     o[p[p.length - 1]] = val;
@@ -672,6 +743,7 @@
     if (!k) return;
     setPath(k, el.value);
     if (k.startsWith('u.')) { outputs(); return; }
+    if (k.startsWith('z.')) { const c0 = cert(); if (c0) pzOut(c0); return; }
     const c = cert();
     if (c && TS_KEYS[k]) c.ts[TS_KEYS[k]] = Date.now();
     if (c && k === 'c.amt' && el.value.trim()) { c.qty = ''; const q = $('i_qty'); if (q) q.value = ''; }
@@ -699,15 +771,25 @@
     const a = b.dataset.act.split(':');
     const c = cert();
     switch (a[0]) {
-      case 'tab': S.tab = a[1]; break;
+      case 'tab': S.tab = a[1]; unlocked = false; break;
       case 'etf':
         if (a[1] === 'add') S.etf.lv.push({ type: 'Livello', v: '' });
         else if (a[1] === 'del') S.etf.lv.splice(+a[2], 1);
         else S.etf.mode = a[1];
         break;
-      case 'sub': S.sub = a[1]; U = {}; break;
+      case 'sub': S.sub = a[1]; U = {}; unlocked = false; PZ = null; break;
+      case 'lock': unlocked = a[1] === 'open'; break;
+      case 'pz':
+        if (!c) return;
+        if (a[1] === 'open') PZ = { s: '+', q: '', p: '', cm: '' };
+        else if (a[1] === 'cancel') PZ = null;
+        else if (a[1] === 's') { PZ.s = a[2]; PZ.p = ''; }
+        else if (a[1] === 'ok') pzConfirm(c);
+        else if (a[1] === 'undo' && c.trades && c.trades.length) { const tr = c.trades.pop(); Object.assign(c, tr.prev); }
+        break;
       case 'c':
         if (!c) return;
+        if ((a[1] === 'dir' || a[1] === 'kind' || a[1] === 'und') && isLocked(c)) return;
         if (a[1] === 'dir') c.dir = a[2];
         else if (a[1] === 'kind') c.kind = a[2];
         else if (a[1] === 'und') c.und = a[2];
@@ -716,7 +798,7 @@
         else if (a[1] === 'reviewed') c.needsReview = false;
         break;
       case 'cert':
-        if (a[1] === 'sel') { S.active = a[2]; U = {}; }
+        if (a[1] === 'sel') { S.active = a[2]; U = {}; unlocked = false; PZ = null; }
         else if (a[1] === 'new') {
           const name = prompt('Nome del certificato (es. "NDX SG")', '');
           if (name === null) return;
