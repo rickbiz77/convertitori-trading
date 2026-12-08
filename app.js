@@ -158,7 +158,8 @@
     if (fin(n.ask) && fin(n.bid) && n.ask < n.bid) out.push('Acquista è più basso di Vendi: probabilmente sono invertiti.');
     if (M.err.includes('ko')) out.push('Con questi numeri il sottostante è oltre la barriera: certificato in knock-out o dati sbagliati.');
     if (c.und === 'index' && fin(n.U) && fin(n.F) && Math.abs(n.F - n.U) / n.U > 0.02) out.push('Grafico e spot differiscono di più del 2%: controlla di aver copiato i prezzi giusti.');
-    const keys = ['B', 'bid', 'ask', 'F'].concat(c.und !== 'fx' && String(c.U).trim() ? ['U'] : []);
+    const indexClosed = c.und === 'index' && c.lastBase && !C.nyOpen(c.ts.F || Date.now());
+    const keys = ['bid', 'ask', 'F'].concat(c.und !== 'fx' && String(c.U).trim() && !indexClosed ? ['U'] : []);
     const ts = keys.map(k => c.ts[k]).filter(fin);
     if (ts.length > 1 && Math.max.apply(null, ts) - Math.min.apply(null, ts) > MIN10) {
       const newest = Math.max.apply(null, ts);
@@ -174,7 +175,7 @@
 
   // letture dello strike: KID + istantanee salvate
   function readings(c, n) {
-    const r = c.hist.filter(x => fin(x.K)).map(x => ({ t: x.t, K: x.K, src: x.src }));
+    const r = c.hist.filter(x => fin(x.K) && x.src !== 'vecchio' && x.newB !== false).map(x => ({ t: x.t, K: x.K, src: x.src }));
     if (fin(n.kidK) && fin(n.kidT)) r.push({ t: n.kidT, K: n.kidK, src: 'kid' });
     return r;
   }
@@ -331,7 +332,7 @@
     const n = nums(c);
     let h = '<div class="card"><div class="rowsb"><div class="ttl">Aggiorna prezzi</div><span class="small mono">' +
       (lastSnapT(c) ? 'ultimo: ' + dayStr(lastSnapT(c)) : 'nessun aggiornamento') + '</span></div>' +
-      '<div class="small">Copia i numeri di adesso dalla pagina del certificato e dal grafico, tutti insieme.</div><div class="g2">' +
+      '<div class="small">Scrivi solo quello che è cambiato. I campi che lasci vuoti restano come prima (il valore in grigio). Servono sempre Vendi e il prezzo del grafico di adesso.</div><div class="g2">' +
       field('Barriera KO', 'u.B', U.B, { ph: c.B, cls: 's2' }) +
       field('Vendi', 'u.bid', U.bid, { ph: c.bid }) + field('Acquista', 'u.ask', U.ask, { ph: c.ask }) +
       field('Prezzo sul tuo grafico', 'u.F', U.F, { ph: c.F, cls: c.und === 'index' ? '' : 's2' }) +
@@ -524,11 +525,14 @@
     setT('o_rf', fin(rv) ? C.fmtLvl(M.levelFromPrice(rv).F) : '—');
   }
 
+  // campi lasciati vuoti = valore attuale (quello scritto in grigio)
+  const typed = k => String(U[k] || '').trim() !== '';
   function aggValues(c) {
     const n = nums(c), ref = n.F || n.B;
-    const v = { B: N(U.B, ref), bid: N(U.bid, 'dec'), ask: N(U.ask, 'dec'), F: N(U.F, ref), U: N(U.U, ref) };
-    const need = ['B', 'bid', 'ask', 'F'].concat(c.und === 'index' ? ['U'] : []);
-    const filled = need.filter(k => String(U[k] || '').trim());
+    const pick = (k, r) => typed(k) ? N(U[k], r) : N(c[k], r);
+    const v = { B: pick('B', ref), bid: pick('bid', 'dec'), ask: pick('ask', 'dec'), F: pick('F', ref), U: pick('U', ref) };
+    const need = ['B', 'bid', 'ask', 'F'];
+    const filled = ['B', 'bid', 'ask', 'F', 'U'].filter(typed);
     return { v, need, filled };
   }
   function outAgg(c, M) {
@@ -538,19 +542,23 @@
     if (A.filled.length) {
       const miss = A.need.filter(k => !fin(A.v[k]));
       const names = { B: 'barriera', bid: 'Vendi', ask: 'Acquista', F: 'grafico', U: 'spot' };
-      if (miss.length) errs.push('Copia tutti i numeri insieme. Manca: ' + miss.map(k => names[k]).join(', ') + '.');
+      if (miss.length) errs.push('Manca: ' + miss.map(k => names[k]).join(', ') + '.');
+      else if (!typed('bid') || !typed('F')) errs.push('Per aggiornare servono almeno Vendi e il prezzo del grafico di adesso. Gli altri campi, se li lasci vuoti, restano come sono.');
       else {
         const over = { B: A.v.B, bid: A.v.bid, ask: A.v.ask, F: A.v.F };
         if (c.und !== 'fx' && fin(A.v.U)) over.U = A.v.U;
+        // spot non ricopiato: tengo la differenza grafico − spot di prima, non lo spot vecchio
+        if (c.und === 'index' && !typed('U') && M.ok && fin(A.v.F)) over.U = A.v.F - M.base;
         const n0 = nums(c);
         const closed = c.und === 'index' && !C.nyOpen(Date.now());
-        if (closed && c.lastBase) over.baseOverride = c.lastBase.v;
+        if (closed && c.lastBase && typed('U')) over.baseOverride = c.lastBase.v;
         if (c.und === 'commodity' && !fin(A.v.U)) over.U = NaN;
         M2 = modelOf(c, over);
         if (!(over.bid > 0)) errs.push('Il prezzo Vendi è zero: il mercato del certificato è chiuso, riprova quando è aperto.');
         if (over.ask < over.bid) errs.push('Acquista è più basso di Vendi: probabilmente sono invertiti.');
-        if (closed) errs.push(c.lastBase ? 'Wall Street chiusa: lo spot è fermo, uso l\'ultima differenza grafico − spot buona.' : 'Wall Street chiusa: lo spot è fermo, i prezzi possono essere imprecisi.');
-        if (fin(n0.B) && fin(A.v.B) && Math.abs(A.v.B - n0.B) / n0.B > 0.002 && (Date.now() - lastSnapT(c)) / DAY < 5) {
+        if (c.und === 'index' && !typed('U')) errs.push('Spot non ricopiato: uso la stessa differenza grafico − spot di prima (' + C.fmtLvl(M.base) + ' punti).');
+        else if (closed) errs.push(c.lastBase ? 'Wall Street chiusa: lo spot è fermo, uso l\'ultima differenza grafico − spot buona.' : 'Wall Street chiusa: lo spot è fermo, i prezzi possono essere imprecisi.');
+        if (typed('B') && fin(n0.B) && fin(A.v.B) && Math.abs(A.v.B - n0.B) / n0.B > 0.002 && (Date.now() - lastSnapT(c)) / DAY < 5) {
           errs.push('La barriera si è spostata più del normale (' + C.fmtLvl(A.v.B - n0.B) + '): rollover o dividendo. Controlla che il tuo grafico sia sulla stessa scadenza del certificato.');
         }
         if (M2.ok && M.ok) {
@@ -560,8 +568,9 @@
       }
     }
     setH('o_uerr', warnList(errs));
-    const btn = $('b_save'); if (btn) btn.disabled = !(M2 && M2.ok);
-    outAgg.pending = M2 && M2.ok ? M2 : null;
+    const okSave = M2 && M2.ok && typed('bid') && typed('F');
+    const btn = $('b_save'); if (btn) btn.disabled = !okSave;
+    outAgg.pending = okSave ? M2 : null;
     setH('o_afin', finHtml(c, M, true) + cohHtml(c));
     // tabella prima/ora
     let t = '<div class="tr h"><span>Livello</span><span>Grafico</span><span>Ora</span><span class="r">Nuovo</span></div>';
@@ -576,7 +585,7 @@
     // storico
     const rows = c.hist.map((x, i) => ({ x, i })).concat(fin(M.n.kidK) && fin(M.n.kidT) ? [{ x: { t: M.n.kidT, src: 'kid', K: M.n.kidK }, i: -1 }] : [])
       .sort((a, b) => b.x.t - a.x.t);
-    setH('o_hist', rows.length ? rows.map(r => '<div class="rowsb"><span>' + dayStr(r.x.t) + ' · ' + ({ kid: 'KID · strike', apertura: 'apertura · barriera', agg: 'barriera', vecchio: 'strike' }[r.x.src] || '') + ' ' + C.fmtLvl(r.x.src === 'kid' || r.x.src === 'vecchio' ? r.x.K : r.x.B) +
+    setH('o_hist', rows.length ? rows.map(r => '<div class="rowsb"><span>' + dayStr(r.x.t) + ' · ' + ({ kid: 'KID · strike', apertura: 'apertura · barriera', agg: r.x.newB === false ? 'prezzi · barriera (uguale)' : 'barriera', vecchio: 'vecchia versione · strike' }[r.x.src] || '') + ' ' + C.fmtLvl(r.x.src === 'kid' || r.x.src === 'vecchio' ? r.x.K : r.x.B) +
       (fin(r.x.bid) ? ' · vendi ' + C.fmtCert(r.x.bid) : '') + '</span>' + (r.i >= 0 ? '<button class="del" style="height:32px" data-act="h:del:' + r.i + '" aria-label="Elimina">×</button>' : '') + '</div>').join('') : 'Nessun dato salvato.');
   }
   function cohHtml(c) {
@@ -587,12 +596,17 @@
   function saveAgg(c) {
     const M2 = outAgg.pending; if (!M2) return;
     const A = aggValues(c), now = Date.now();
-    c.B = U.B; c.bid = U.bid; c.ask = U.ask; c.F = U.F;
-    if (String(U.U || '').trim()) c.U = U.U;
-    ['B', 'bid', 'ask', 'F'].forEach(k => { c.ts[k] = now; });
-    if (String(U.U || '').trim()) c.ts.U = now;
+    const M0 = modelOf(c);
+    ['B', 'bid', 'ask', 'F', 'U'].forEach(k => { if (typed(k)) { c[k] = U[k]; c.ts[k] = now; } });
+    if (c.und === 'index' && !typed('U') && M0.ok && fin(A.v.F)) { c.U = C.toField(A.v.F - M0.base, 2); c.ts.U = now; }
     const M = modelOf(c);
-    if (M.ok) { rememberBase(c, M); c.hist.push(snapshot(c, M, c.hist.some(x => x.src === 'apertura') ? 'agg' : 'apertura')); }
+    if (M.ok) {
+      rememberBase(c, M);
+      const snap = snapshot(c, M, c.hist.some(x => x.src === 'apertura') ? 'agg' : 'apertura');
+      // la barriera non ricopiata non è una nuova lettura dello strike: non entra nel finanziamento
+      if (!typed('B')) snap.newB = false;
+      c.hist.push(snap);
+    }
     c.needsReview = false;
     U = {};
     save(); render();
