@@ -127,6 +127,7 @@
   const CCY = { EUR: '€', USD: '$', GBP: '£', CHF: 'CHF' };
 
   const defaults = () => ({
+    id: '', name: '',
     dir: 'long', tot: '', acc: 'EUR', ins: 'EUR', fx: '',
     nE: 1, quota: 'eq', q: ['', '', ''], E: ['', '', ''],
     own: [false, false, false], oS1: ['', '', ''], oTP: [['', '', '', '', ''], ['', '', '', '', ''], ['', '', '', '', '']],
@@ -134,9 +135,21 @@
     w: '50', p1: '', s2l: '', size: 'int', dec: '2', near: '3', sh: [null, null, null],
     etf: false, px: '', en: '', lev: ''
   });
-  let D;
-  try { D = Object.assign(defaults(), JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { D = defaults(); }
-  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(D)); } catch (e) { /* pieno */ } };
+  // più ticker: una scheda per ticker, ognuna con i suoi dati
+  const KEY2 = 'convertitori-de-v2';
+  const newId = () => 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  let ST;
+  try { ST = JSON.parse(localStorage.getItem(KEY2) || 'null'); } catch (e) { ST = null; }
+  if (!ST || !Array.isArray(ST.list)) {
+    ST = { list: [], active: null };
+    try {   // dati della versione con un solo ticker
+      const old = JSON.parse(localStorage.getItem(KEY) || 'null');
+      if (old && String(old.E && old.E[0] || '').trim()) { const t = Object.assign(defaults(), old, { id: newId(), name: 'Ticker 1' }); ST.list.push(t); ST.active = t.id; }
+    } catch (e) { /* niente */ }
+  }
+  ST.list = ST.list.map(t => Object.assign(defaults(), t));
+  let D = ST.list.find(t => t.id === ST.active) || ST.list[0] || null;
+  const save = () => { try { localStorage.setItem(KEY2, JSON.stringify(ST)); } catch (e) { /* pieno */ } };
 
   /* ---- componenti (stesso stile del resto dell'app) ---- */
   function inp(k, v, o) {
@@ -279,8 +292,14 @@
 
   /* ---- vista ---- */
   function view() {
-    const n = D.nE;
-    let h = '<div class="top"><h1>Double entry</h1></div>';
+    const n = D ? D.nE : 1;
+    let h = '<div class="top"><h1>Double entry</h1>' + (D ? '<div style="display:flex;gap:8px">' +
+      '<button class="ib" data-da="tk:ren" aria-label="Rinomina ticker"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg></button>' +
+      '<button class="ib" data-da="tk:del" aria-label="Elimina ticker"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg></button></div>' : '') + '</div>';
+    h += '<div class="chips">' + ST.list.map(t => '<button class="chip' + (D && t.id === D.id ? ' on' : '') + '" data-da="tk:sel:' + t.id + '">' +
+      '<span class="tag" style="background:' + (t.dir === 'long' ? 'var(--grn)' : 'var(--red)') + '">' + (t.dir === 'long' ? 'L' : 'S') + '</span>' + esc(t.name) + '</button>').join('') +
+      '<button class="chip add" data-da="tk:new" aria-label="Nuovo ticker">+</button></div>';
+    if (!D) return h + '<div class="empty">Nessun ticker.<br>Tocca <b class="accc">+</b> per aggiungerne uno e scrivi il nome (es. "BSX").</div>';
     // rischio
     h += '<div class="card"><div class="rowsb"><div class="ttl">Rischio</div>' +
       seg('dir', D.dir, [['long', 'Long'], ['short', 'Short']], { long: 'long', short: 'short' }).replace('minmax(0,1fr)', 'auto') + '</div>' +
@@ -342,6 +361,7 @@
 
   /* ---- risultati ---- */
   function outputs() {
+    if (!D || !$('de_out')) return;
     const dec = decOf();
     const money = x => fin(x) ? C.fmt(x, 2) + ' ' + CCY[D.acc] : '—';
     const pr = x => fin(x) ? C.fmt(x, dec) : '—';
@@ -559,6 +579,27 @@
     const b = ev.target.closest('[data-da]');
     if (!b) return;
     const a = b.dataset.da.split(':');
+    if (a[0] === 'tk') {
+      if (a[1] === 'sel') { D = ST.list.find(t => t.id === a[2]) || D; ST.active = D.id; }
+      else if (a[1] === 'new') {
+        const name = prompt('Nome del ticker (es. "BSX")', '');
+        if (name === null) return;
+        const t = Object.assign(defaults(), { id: newId(), name: name.trim().toUpperCase() || 'Ticker ' + (ST.list.length + 1) });
+        if (D) ['tot', 'acc', 'ins', 'fx', 'w', 'dec', 'near'].forEach(k => { t[k] = D[k]; });   // stesse impostazioni dell'ultimo
+        ST.list.push(t); D = t; ST.active = t.id;
+      } else if (a[1] === 'ren' && D) {
+        const name = prompt('Nuovo nome', D.name);
+        if (name === null || !name.trim()) return;
+        D.name = name.trim().toUpperCase();
+      } else if (a[1] === 'del' && D) {
+        if (!confirm('Eliminare "' + D.name + '"? I suoi dati vanno persi.')) return;
+        const i = ST.list.indexOf(D);
+        ST.list.splice(i, 1);
+        D = ST.list[Math.max(0, i - 1)] || null; ST.active = D ? D.id : null;
+      }
+      save(); rerender(); window.scrollTo(0, 0); return;
+    }
+    if (!D) return;
     switch (a[0]) {
       case 'dir': D.dir = a[1]; break;
       case 'nE': {
