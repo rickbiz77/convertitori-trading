@@ -214,6 +214,8 @@
   function render() {
     $('nav-etf').classList.toggle('on', S.tab === 'etf');
     $('nav-turbo').classList.toggle('on', S.tab === 'turbo');
+    $('nav-de').classList.toggle('on', S.tab === 'de');
+    if (S.tab === 'de') { view.innerHTML = window.DoubleEntry.view(); window.DoubleEntry.outputs(); return; }
     view.innerHTML = S.tab === 'etf' ? vEtf() : vTurbo();
     outputs();
   }
@@ -294,7 +296,8 @@
     h += sub2('DAL KID') + '<div class="g2">' +
       field('Strike alla data del KID', 'c.kidK', c.kidK, lk()) +
       (c.kind === 'mini' ? field('Barriera alla data del KID', 'c.kidB', c.kidB, lk()) : '') +
-      field('Data del KID', 'c.kidDate', c.kidDate, lk({ type: 'date', cls: c.kind === 'mini' ? 's2' : '' })) + '</div>';
+      (L ? field('Data del KID', 'c.kidDateRO', c.kidDate ? c.kidDate.split('-').reverse().join('/') : '', { ro: true, cls: c.kind === 'mini' ? 's2' : '' })
+        : field('Data del KID', 'c.kidDate', c.kidDate, { type: 'date', cls: c.kind === 'mini' ? 's2' : '' })) + '</div>';
     h += sub2('DAL BROKER (pagina del certificato)') + '<div class="g2">' +
       field('Barriera KO' + tsLab(c, 'B'), 'c.B', c.B, lk({ cls: 's2' })) +
       field('Vendi' + tsLab(c, 'bid'), 'c.bid', c.bid, lk()) + field('Acquista' + tsLab(c, 'ask'), 'c.ask', c.ask, lk()) + '</div>';
@@ -377,6 +380,7 @@
 
   function outputs() {
     if (S.tab === 'etf') return outEtf();
+    if (S.tab === 'de') return window.DoubleEntry.outputs();
     const c = cert();
     if (!c) return;
     const M = modelOf(c);
