@@ -256,16 +256,15 @@
       const d1 = s * (e.E - e.S1), d2 = s * (e.E - L2), gk = e.tps.map(t => s * (t - e.E));
       const RR1 = avg(gk) / d1, g1 = gk[0], RR2 = g1 / d2;
       const sotto = s > 0 ? 'sotto' : 'sopra', sopra = s > 0 ? 'sopra' : 'sotto';
-      const lim = e.E - s * g1 / T, limTxt = C.fmt(D.etf ? toProxy(lim) : lim, decOf());
       if (!fin(raw2) || !(d2 > 0)) { errs.push('S2 sul grafico deve stare ' + sotto + ' l\'ingresso 1.'); bad.add('s2l'); }
       else if (!(d2 < d1)) { errs.push('S2 sul grafico deve stare tra l\'ingresso 1 e S1.'); bad.add('s2l'); }
-      else if (RR1 >= T - EPS) { errs.push('Con questi TP Op1 da sola fa già RR ' + C.fmt(RR1, 2) + ': la ripartizione dal livello non serve, scrivi tu il peso di Op1 (togli S2 sul grafico).'); bad.add('s2l'); }
-      else if (!(RR2 > T)) { errs.push('S2 troppo lontano: con questo livello non arrivi a 1,4. Mettilo ' + sopra + ' ' + limTxt + '.'); bad.add('s2l'); }
       else {
-        p1 = (RR2 - T) / (RR2 - RR1);
-        if (p1 < 0.01) { errs.push('S2 troppo vicino al limite: Op1 verrebbe meno dell\'1%. Mettilo un po\' più ' + sopra + ' (oltre ' + limTxt + ').'); bad.add('s2l'); }
-        else if (p1 > 0.99) { errs.push('S2 troppo vicino all\'ingresso: Op2 verrebbe meno dell\'1%. Spostalo un po\' più ' + sotto + '.'); bad.add('s2l'); }
-        lvl = { p1 };
+        // peso che porta a RR 1,4 con S2 su quel livello; se non esiste, il peso lo scrivi tu
+        const pc = Math.abs(RR2 - RR1) > EPS ? (RR2 - T) / (RR2 - RR1) : NaN;
+        const auto = pc >= 0.01 && pc <= 0.99;
+        if (auto) p1 = pc;
+        else { const m = N(D.p1, 'dec'); p1 = m >= 1 && m <= 99 ? m / 100 : 0.5; }
+        lvl = { p1, auto };
         entries[0] = Object.assign({}, e, { S2fix: L2 });
       }
       if (errs.length) return { errs, bad };
@@ -352,12 +351,17 @@
     const useLvl = D.w === 'free' && String(D.s2l || '').trim() !== '';
     const pin = document.querySelector('[data-dk="p1"]');
     if (pin) {
-      pin.readOnly = useLvl; pin.classList.toggle('ro', useLvl);
-      if (useLvl) pin.value = ev.lvl ? C.fmt(ev.lvl.p1 * 100, 1) : '';
-      else if (document.activeElement !== pin) pin.value = D.p1;
+      const auto = useLvl && ev.lvl && ev.lvl.auto;
+      pin.readOnly = auto; pin.classList.toggle('ro', auto);
+      if (auto) pin.value = C.fmt(ev.lvl.p1 * 100, 1);
+      else if (document.activeElement !== pin && pin.value !== D.p1) pin.value = D.p1;
     }
     const pEff = useLvl ? (ev.lvl ? ev.lvl.p1 : NaN) : p1Of();
-    if ($('de_p2')) $('de_p2').value = fin(pEff) ? C.fmt(100 - pEff * 100, useLvl ? 1 : 0) : '';
+    const pAuto = !!(ev.lvl && ev.lvl.auto);
+    if ($('de_lvlh')) $('de_lvlh').textContent = useLvl && ev.lvl && !pAuto
+      ? 'Con S2 a questo livello nessun peso dà esattamente RR 1,4: il peso di Op1 lo scrivi tu (vuoto = 50). L\'RR vero è nel risultato.'
+      : 'Se scrivi S2 sul grafico, il peso lo calcola l\'app per arrivare a RR 1,4.' + (D.nE > 1 ? ' Lo calcola sull\'ingresso 1 e lo usa per tutti.' : '');
+    if ($('de_p2')) $('de_p2').value = fin(pEff) ? C.fmt(100 - pEff * 100, pAuto ? 1 : 0) : '';
     // riquadro rischio
     const one = N(D.tot) * 0.01, shq = sharesOf(), p1 = pEff;
 
@@ -382,7 +386,7 @@
     R.entries.forEach((e, i) => {
       const lab = multi ? 'Ingresso ' + (e.idx + 1) + ': ' : '';
       if (e.err) { warn.push(lab + e.err + (e.needRisk ? ' (rischio minimo ' + money(toAcc(e.needRisk)) + ').' : '.')); return; }
-      if (e.noNeed) warn.push(lab + 'la seconda operazione non serve per arrivare a 1,4.');
+      if (e.noNeed) warn.push(lab + 'Op1 da sola fa già RR ' + C.fmt(e.RR1, 2) + ': la seconda operazione non serve per arrivare a 1,4.');
       if (e.capped && !e.noOp2) warn.push(lab + 'obiettivo già superato: S2 uguale a S1.');
       if (e.noOp2) warn.push(lab + 'con size intere Op2 non ha nemmeno 1 pezzo: non c\'è.');
       const near = N(D.near, 'dec');
