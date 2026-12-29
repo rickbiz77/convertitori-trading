@@ -442,7 +442,18 @@
       h += '<div class="deo"><b>' + (multi ? 'Ingresso ' + (r.i + 1) + ' · ' : '') + r.op + '</b>' +
         '<div style="font-size:15px"><span class="' + (s > 0 ? 'okc' : 'redc') + '" style="font-weight:700">' + act + ':</span> <b>' + sz(r.size) + ' azioni</b> · <b>' + money(cash) + '</b></div>' +
         '<div class="mono" style="font-size:13px;line-height:1.6">Prezzo ' + pr(r.price) + '<br>Stop ' + pr(r.stop) + '<br>' + r.tp.join('<br>') + '</div>' +
-        '<div class="small">Rischio <span class="redc">' + money(toAcc(r.risk)) + '</span> · Guadagno <span class="okc">' + money(toAcc(r.gain)) + '</span></div></div>';
+        '<div class="small">Rischio <span class="redc">' + money(toAcc(r.risk)) + '</span> · Guadagno <span class="okc">' + money(toAcc(r.gain)) + '</span> · RR <b style="color:var(--tx)">' + rr(r.gain / r.risk) + '</b></div></div>';
+      // dopo l'ultima operazione di un ingresso: il totale da comprare e da vendere a ogni TP
+      const next = rows[j + 1];
+      if (!next || next.i !== r.i) {
+        const e = R.entries.find(x => x.idx === r.i), q = e.size1 + (e.noOp2 ? 0 : e.size2);
+        const sell = e.tps.map((t, k) => e.size1 / e.n + (k === 0 && !e.noOp2 ? e.size2 : 0));
+        h += '<div class="deo" style="border:1px solid var(--acc);border-radius:10px;padding:10px;margin-top:8px">' +
+          '<b>Totale' + (multi ? ' ingresso ' + (r.i + 1) : '') + ' (Op1 + Op2)</b>' +
+          '<div style="font-size:15px"><span class="' + (s > 0 ? 'okc' : 'redc') + '" style="font-weight:700">' + act + ':</span> <b>' + sz(q) + ' azioni</b> · <b>' + money(q * e.E / fx) + '</b></div>' +
+          '<div class="mono" style="font-size:13px;line-height:1.6">' + e.tps.map((t, k) => 'TP' + (k + 1) + ' ' + pr(t) + ': ' + (s > 0 ? 'vendi ' : 'ricompra ') + sz(sell[k]) + ' azioni').join('<br>') + '</div>' +
+          '<div class="small">Rischio <span class="redc">' + money(toAcc(e.risk)) + '</span> · Guadagno <span class="okc">' + money(toAcc(e.gain)) + '</span> · RR <b style="color:var(--tx)">' + rr(e.RRtot) + '</b></div></div>';
+      }
     });
     h += '</div>';
 
