@@ -15,6 +15,8 @@
   /* ---------- calcolo di un ingresso ----------
      e: {E, S1, tps[]}, R: rischio dell'ingresso nella valuta dello strumento
      o: {s, p1, int, dec} */
+  // azioni di Op1 da vendere al TPk: parti intere, l'avanzo va sui primi TP
+  function qk(q, n, k) { const b = Math.floor(q / n + 1e-9), r = Math.round(q - b * n); return b + (k < r ? 1 : 0); }
   function entryCalc(e, R, o) {
     const s = o.s, p1 = o.p1, p2 = 1 - p1, dec = o.dec;
     const n = e.tps.length, d1 = s * (e.E - e.S1);
@@ -67,20 +69,27 @@
       d2r = s * (e.E - S2);
       if (!(d2r > 0)) { r.err = 'S2 arrotondato coincide con l\'ingresso: aumenta i decimali'; return r; }
     }
+    const ov = o.ov || {};
+    r.calc1 = size1; r.calc2 = size2;
+    if (fin(ov.n1) && ov.n1 >= 0) { size1 = Math.round(ov.n1); r.forced = true; }
+    if (!r.noOp2 && fin(ov.n2) && ov.n2 >= 0) { size2 = Math.round(ov.n2); r.forced = true; }
+    if (size1 + (r.noOp2 ? 0 : size2) <= 0) { r.err = 'con 0 azioni non c\'è niente da calcolare'; return r; }
+    const q1k = gk.map((_, k) => o.int ? qk(size1, n, k) : size1 / n);
     const r1 = size1 * d1, r2 = r.noOp2 ? 0 : size2 * d2r;
-    const G1 = size1 * mg, G2 = r.noOp2 ? 0 : size2 * g1;
+    const G1 = q1k.reduce((a, q, k) => a + q * gk[k], 0), G2 = r.noOp2 ? 0 : size2 * g1;
+    r.q1k = q1k;
     Object.assign(r, {
       size1, size2, d2: d2r, d2exact: d2, S2,
       RR2: r.noOp2 ? NaN : g1 / d2r,
       risk1: r1, risk2: r2, risk: r1 + r2, gain1: G1, gain2: G2, gain: G1 + G2,
-      RRtot: (G1 + G2) / (r1 + r2), w1: r1 / (r1 + r2), w2: r2 / (r1 + r2)
+      RRtot: (G1 + G2) / (r1 + r2), w1: r1 / (r1 + r2), w2: r2 / (r1 + r2), R1: size1 > 0 ? G1 / r1 : NaN
     });
     // scenari, stop fermi
     const back = [];
     for (let k = 1; k < n; k++) {
-      let p = G2;
-      for (let j = 0; j < k; j++) p += size1 / n * gk[j];
-      p -= size1 * (n - k) / n * d1;
+      let p = G2, left = size1;
+      for (let j = 0; j < k; j++) { p += q1k[j] * gk[j]; left -= q1k[j]; }
+      p -= left * d1;
       back.push(p);
     }
     r.sc = {
@@ -96,7 +105,7 @@
      spec: {s, one (1% in valuta conto), fx (strumento per 1 unità conto), shares[] (somma 1),
             entries[{E,S1,tps}], p1, int, dec} */
   function compute(spec) {
-    const out = spec.entries.map((e, i) => entryCalc(e, spec.one * spec.shares[i] * spec.fx, spec));
+    const out = spec.entries.map((e, i) => entryCalc(e, spec.one * spec.shares[i] * spec.fx, Object.assign({}, spec, { ov: (spec.ov || [])[i] })));
     const ok = out.filter(r => !r.err);
     const sum = k => ok.reduce((a, r) => a + r[k], 0);
     const tot = ok.length ? {
@@ -123,7 +132,7 @@
     return { errs, bad };
   }
 
-  const core = { T, towardEntry, entryCalc, compute, orderErrors };
+  const core = { T, towardEntry, entryCalc, compute, orderErrors, qk };
   if (typeof module !== 'undefined' && module.exports) { module.exports = core; return; }
 
   /* ================= Interfaccia ================= */
@@ -136,7 +145,7 @@
 
   const defaults = () => ({
     id: '', name: '',
-    dir: 'long', tot: '', acc: 'EUR', ins: 'EUR', fx: '', usd: false, eEur: false, cE: '$', cL: '$', cT: '$', wPrev: '50', commC: '0,99', commF: '250', bePct: '3',
+    dir: 'long', tot: '', acc: 'EUR', ins: 'EUR', fx: '', usd: false, eEur: false, cE: '$', cL: '$', cT: '$', ov: [], wPrev: '50', commC: '0,99', commF: '250', bePct: '3',
     nE: 1, quota: 'eq', q: ['', '', ''], E: ['', '', ''],
     own: [false, false, false], oS1: ['', '', ''], oTP: [['', '', '', '', ''], ['', '', '', '', ''], ['', '', '', '', '']],
     S1: '', nTP: 3, TP: ['', '', '', '', ''],
@@ -314,7 +323,7 @@
       }
     }
     const shares = entries.map(e => shq.sh[e.idx]);
-    const spec = { s, one, fx: 1, shares, entries, p1, int: true, dec: decOf() };
+    const spec = { s, one, fx: 1, shares, entries, p1, int: true, dec: decOf(), ov: entries.map(e => (D.ov || [])[e.idx] || null) };
     const res = compute(spec);
     res.entries.forEach((r, j) => { r.idx = entries[j].idx; });
     const used = shares.reduce((a, b) => a + b, 0);
@@ -417,7 +426,7 @@
     o.ev.forEach(x => {
       if (x.type === 'tp') {
         const k = st.tp, last = k === o.n - 1;
-        const sell1 = last ? st.rem1 : Math.min(st.rem1, o.q1 / o.n), sell2 = k === 0 ? st.rem2 : 0, q = sell1 + sell2;
+        const sell1 = last ? st.rem1 : Math.min(st.rem1, qk(o.q1, o.n, k)), sell2 = k === 0 ? st.rem2 : 0, q = sell1 + sell2;
         const g = q * o.s * (o.tps[k] - o.E), c = q > 0 ? commOf(o, q * o.tps[k]) : 0;
         st.real += g - c; st.rem1 -= sell1; st.rem2 -= sell2; st.tp++;
         st.log.push({ t: x.t, txt: 'TP' + (k + 1) + ' preso: venduti ' + q + ' a %T' + k + ' · G' + g + ' · comm. C' + c });
@@ -436,7 +445,7 @@
     let all = st.real, r1 = st.rem1, r2 = st.rem2;
     const sells = [];
     for (let k = st.tp; k < o.n; k++) {
-      const s1 = k === o.n - 1 ? r1 : Math.min(r1, o.q1 / o.n), s2 = k === 0 ? r2 : 0, q = s1 + s2;
+      const s1 = k === o.n - 1 ? r1 : Math.min(r1, qk(o.q1, o.n, k)), s2 = k === 0 ? r2 : 0, q = s1 + s2;
       sells.push({ k, sell: q });
       all += q * o.s * (o.tps[k] - o.E) - (q > 0 ? commOf(o, q * o.tps[k]) : 0); r1 -= s1; r2 -= s2;
     }
@@ -445,7 +454,7 @@
     st.back = [];
     let real = st.real; r1 = st.rem1; r2 = st.rem2;
     for (let k = st.tp; k < o.n - 1; k++) {
-      const s1 = Math.min(r1, o.q1 / o.n), s2 = k === 0 ? r2 : 0, q = s1 + s2;
+      const s1 = Math.min(r1, qk(o.q1, o.n, k)), s2 = k === 0 ? r2 : 0, q = s1 + s2;
       real += q * o.s * (o.tps[k] - o.E) - (q > 0 ? commOf(o, q * o.tps[k]) : 0); r1 -= s1; r2 -= s2;
       st.back.push({ k, v: real + exitAt(r1, st.stop1) + exitAt(r2, st.stop2) });
     }
@@ -526,7 +535,7 @@
     const sz = x => fin(x) ? C.fmt(x, 0) : '—';
     const rr = x => fin(x) ? C.fmt(x, 2) : '—';
     if ($('de_ratio')) { const px = N(D.px, 'dec'), en = N(D.en, 'dec'); $('de_ratio').textContent = px > 0 && en > 0 ? 'Rapporto: 1 $ sul titolo USA = ' + C.fmt(en / px, 4) + ' € sul titolo europeo.' : ''; }
-    const ev = evaluate();
+    const ev = evaluate(); DE._last = ev.res ? ev : null;
     const useLvl = D.w === 'free' && String(D.s2lE[0] || '').trim() !== '';
     const pin = document.querySelector('[data-dk="p1"]');
     if (pin) {
@@ -619,9 +628,9 @@
       : '<button class="btn" style="width:100%;margin-top:8px" data-da="po:open:' + i + '">Ho comprato' + (multi ? ' l\'ingresso ' + (i + 1) : '') + '</button>';
     const rows = [];
     ok.forEach(({ e, i }) => {
-      const tp1 = e.tps.map((t, k) => 'TP' + (k + 1) + ' ' + prEu(t) + ' × ' + sz(e.size1 / e.n));
-      rows.push({ i, op: 'Op1', size: e.size1, price: e.E, stop: e.S1, tp: tp1, risk: e.risk1, gain: e.gain1 });
-      if (!e.noOp2) rows.push({ i, op: 'Op2', size: e.size2, price: e.E, stop: e.S2, tp: ['TP1 ' + prEu(e.tps[0]) + ' × ' + sz(e.size2)], risk: e.risk2, gain: e.gain2 });
+      const tp1 = e.tps.map((t, k) => 'TP' + (k + 1) + ' ' + prEu(t) + ' × ' + sz(e.q1k[k]));
+      rows.push({ i, n: 1, calc: e.calc1, op: 'Op1', size: e.size1, price: e.E, stop: e.S1, tp: tp1, risk: e.risk1, gain: e.gain1 });
+      if (!e.noOp2) rows.push({ i, n: 2, calc: e.calc2, op: 'Op2', size: e.size2, price: e.E, stop: e.S2, tp: ['TP1 ' + prEu(e.tps[0]) + ' × ' + sz(e.size2)], risk: e.risk2, gain: e.gain2 });
     });
     const rowText = r => (multi ? 'Ingresso ' + (r.i + 1) + ' · ' : '') + r.op + ' · ' + act + ' ' + sz(r.size) + ' a ' + pr(r.price) + ' · Stop ' + pr(r.stop) + ' · ' + r.tp.join(' · ') + ' · Rischio ' + money(toAcc(r.risk)) + ' · Guadagno ' + money(toAcc(r.gain));
     DE._rows = rows.map(rowText);
@@ -630,14 +639,32 @@
     rows.forEach((r, j) => {
       const cash = r.size * r.price / fx;
       h += '<div class="deo"><b>' + (multi ? 'Ingresso ' + (r.i + 1) + ' · ' : '') + r.op + '</b>' +
-        '<div style="font-size:15px"><span class="' + (s > 0 ? 'okc' : 'redc') + '" style="font-weight:700">' + act + ':</span> <b>' + sz(r.size) + ' azioni</b> · <b>' + money(cash) + '</b></div>' +
+        (function () {
+          const key = r.i + '.' + r.n, locked = (D.open || [])[r.i], editing = DE._ove === key;
+          const txt = '<b>' + sz(r.size) + ' azioni</b> · <b>' + money(cash) + '</b>';
+          let x = '<div style="font-size:15px"><span class="' + (s > 0 ? 'okc' : 'redc') + '" style="font-weight:700">' + act + ':</span> ' +
+            (locked ? txt : '<button class="lnk" style="font-size:15px;color:var(--tx);padding:0" data-da="ove:' + (editing ? '' : key) + '">' + txt + ' <span class="accc">✎</span></button>') + '</div>';
+          if (editing && !locked) x += '<div class="g2" style="margin-top:6px">' +
+            '<label class="f"><span class="lh"><span>Azioni</span></span><input class="in" data-ov="' + key + '" value="' + sz(r.size) + '" inputmode="numeric" autocomplete="off"></label>' +
+            '<label class="f"><span class="lh"><span>Cifra €</span></span><input class="in" data-ove="' + key + '" value="' + C.toField(Math.round(cash * 100) / 100, 2) + '" inputmode="decimal" autocomplete="off"></label></div>' +
+            '<div class="small">Con la cifra l\'app calcola le azioni intere che ci stanno.</div>';
+          if (r.size !== r.calc) x += '<div class="small accc">Modificato da te (calcolo: ' + sz(r.calc) + ' azioni) · <button class="lnk" data-da="ovx:' + key + '">torna al calcolo</button></div>' +
+            '<div class="small accc">⚠︎ ' + (function () {
+              const e = R.entries.find(y => y.idx === r.i), w = [];
+              w.push('rischio di questo ingresso ' + money(toAcc(e.risk)) + ' = ' + C.fmt(toAcc(e.risk) / N(D.tot) * 100, 2) + '% della Cifra tot rischio');
+              if (e.RRtot < T - 1e-6) w.push('RR totale ' + C.fmt(e.RRtot, 2) + ', sotto 1,4');
+              if (r.n === 1 && e.size1 % e.n) w.push('non si divide uguale in ' + e.n + ' TP: l\'avanzo va sui primi');
+              return w.join(' · ');
+            })() + '</div>';
+          return x;
+        })() +
         '<div class="mono" style="font-size:13px;line-height:1.6">Prezzo ' + prEu(r.price) + '<br>Stop ' + prEu(r.stop) + '<br>' + r.tp.join('<br>') + '</div>' +
         '<div class="small">Rischio <span class="redc">' + money(toAcc(r.risk)) + '</span> · Guadagno <span class="okc">' + money(toAcc(r.gain)) + '</span> · RR <b style="color:var(--tx)">' + rr(r.gain / r.risk) + '</b></div></div>';
       // dopo l'ultima operazione di un ingresso: il totale da comprare e da vendere a ogni TP
       const next = rows[j + 1];
       if ((!next || next.i !== r.i) && D.w !== 'solo') {
         const e = R.entries.find(x => x.idx === r.i), q = e.size1 + (e.noOp2 ? 0 : e.size2);
-        const sell = e.tps.map((t, k) => e.size1 / e.n + (k === 0 && !e.noOp2 ? e.size2 : 0));
+        const sell = e.tps.map((t, k) => e.q1k[k] + (k === 0 && !e.noOp2 ? e.size2 : 0));
         h += '<div class="deo" style="border:1px solid var(--acc);border-radius:10px;padding:10px;margin-top:8px">' +
           '<b>Totale' + (multi ? ' ingresso ' + (r.i + 1) : '') + ' (Op1 + Op2)</b>' +
           '<div style="font-size:15px"><span class="' + (s > 0 ? 'okc' : 'redc') + '" style="font-weight:700">' + act + ':</span> <b>' + sz(q) + ' azioni</b> · <b>' + money(q * e.E / fx) + '</b></div>' +
@@ -738,6 +765,20 @@
     outputs();
   });
   document.addEventListener('change', ev => {
+    const ovk = ev.target.dataset && ev.target.dataset.ov;
+    if (ovk && D) {
+      const [i, n] = ovk.split('.').map(Number), v = N(ev.target.value, 'dec');
+      D.ov = D.ov || []; D.ov[i] = D.ov[i] || {};
+      if (fin(v) && v >= 0) D.ov[i]['n' + n] = Math.round(v); else delete D.ov[i]['n' + n];
+      DE._ove = null; save(); rerender(); return;
+    }
+    const ovek = ev.target.dataset && ev.target.dataset.ove;
+    if (ovek && D) {
+      const [i, n] = ovek.split('.').map(Number), v = N(ev.target.value, 'dec'), e = DE._last && DE._last.res.entries.find(y => y.idx === i);
+      D.ov = D.ov || []; D.ov[i] = D.ov[i] || {};
+      if (fin(v) && v >= 0 && e && e.E > 0) D.ov[i]['n' + n] = Math.floor(v / e.E + 1e-9); else delete D.ov[i]['n' + n];
+      DE._ove = null; save(); rerender(); return;
+    }
     const pmi = ev.target.dataset && ev.target.dataset.pmi;
     if (pmi !== undefined && D && D.open[+pmi]) { D.open[+pmi].pxMan = ev.target.value.trim(); save(); rerender(); return; }
     const dg = ev.target.dataset && ev.target.dataset.dg;
@@ -832,6 +873,8 @@
       case 'cE': D.cE = a[1]; break;
       case 'cL': D.cL = a[1]; break;
       case 'cT': D.cT = a[1]; break;
+      case 'ove': DE._ove = a[1] || null; break;
+      case 'ovx': { const [i, n] = a[1].split('.').map(Number); D.ov = D.ov || []; if (D.ov[i]) { delete D.ov[i]['n' + n]; if (!fin(D.ov[i].n1) && !fin(D.ov[i].n2)) D.ov[i] = null; } break; }
       case 'pxnow': fetchUsd(); return;
       case 'mode': if (a[1] === 'solo') { if (D.w !== 'solo') D.wPrev = D.w; D.w = 'solo'; } else D.w = D.wPrev && D.wPrev !== 'solo' ? D.wPrev : '50'; break;
       case 'eqtp': {
