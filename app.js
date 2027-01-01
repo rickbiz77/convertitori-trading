@@ -215,6 +215,8 @@
     $('nav-etf').classList.toggle('on', S.tab === 'etf');
     $('nav-turbo').classList.toggle('on', S.tab === 'turbo');
     $('nav-de').classList.toggle('on', S.tab === 'de');
+    $('nav-pf').classList.toggle('on', S.tab === 'pf');
+    if (S.tab === 'pf') { view.innerHTML = window.DoubleEntry.pfView(); window.DoubleEntry.pfOutputs(); return; }
     if (S.tab === 'de') { view.innerHTML = window.DoubleEntry.view(); window.DoubleEntry.outputs(); return; }
     view.innerHTML = S.tab === 'etf' ? vEtf() : vTurbo();
     outputs();
@@ -381,6 +383,7 @@
   function outputs() {
     if (S.tab === 'etf') return outEtf();
     if (S.tab === 'de') return window.DoubleEntry.outputs();
+    if (S.tab === 'pf') return window.DoubleEntry.pfOutputs();
     const c = cert();
     if (!c) return;
     const M = modelOf(c);
@@ -775,7 +778,7 @@
     const a = b.dataset.act.split(':');
     const c = cert();
     switch (a[0]) {
-      case 'tab': S.tab = a[1]; unlocked = false; break;
+      case 'tab': S.tab = a[1]; unlocked = false; if (a[1] === 'pf') setTimeout(() => window.DoubleEntry.refreshPrices(), 50); break;
       case 'etf':
         if (a[1] === 'add') S.etf.lv.push({ type: 'Livello', v: '' });
         else if (a[1] === 'del') S.etf.lv.splice(+a[2], 1);

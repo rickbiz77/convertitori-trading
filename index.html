@@ -94,7 +94,7 @@ input.in::placeholder{color:#6E7681;font-family:-apple-system,system-ui,sans-ser
 .chk{display:flex;align-items:center;justify-content:space-between;gap:6px}
 .chk input{width:18px;height:18px;margin:0;accent-color:var(--acc)}
 .empty{text-align:center;color:var(--mut);padding:40px 10px;line-height:1.5}
-nav{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding-bottom:env(safe-area-inset-bottom);z-index:10}
+nav{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding-bottom:env(safe-area-inset-bottom);z-index:10}
 nav button{height:58px;border:0;background:transparent;color:var(--mut);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:11px}
 nav button.on{color:var(--acc);font-weight:600}
 .warnbox{display:flex;flex-direction:column;gap:4px;font-size:12px;color:#FFB4AE;line-height:1.4}
@@ -111,6 +111,20 @@ input.in.ro{background:var(--card);border-style:dashed;color:var(--mut);pointer-
 .lnk{background:none;border:0;color:var(--acc);font-size:13px;text-align:left;padding:2px 0}
 .deo{border-top:1px solid var(--line);padding-top:8px;display:flex;flex-direction:column;gap:4px}
 input.in.ro{background:var(--card);border-style:dashed;color:var(--mut);pointer-events:none}
+.bebtn{display:flex;flex-direction:column;align-items:center;gap:2px;border:1px solid var(--acc);background:transparent;border-radius:10px;padding:10px 6px;color:var(--tx)}
+.bebtn b{color:var(--acc);font-size:14px}.bebtn .mono{font-size:15px}
+.pfbig{display:flex;align-items:flex-start;gap:4px;margin-top:2px}.pfbig span{font:700 46px -apple-system,system-ui,sans-serif;letter-spacing:-1px;color:var(--tx)}.pfbig .c{font-size:19px;letter-spacing:0;line-height:1.05;margin-top:7px}
+.pfsub{font-weight:600;font-size:16px;color:var(--tx);margin:2px 0 6px}
+.pfper{display:flex;justify-content:space-between;margin:2px 0 6px}.pfper button{background:none;border:0;color:var(--tx);font-weight:600;font-size:14px;padding:6px 14px;border-radius:16px}.pfper button.on{background:#fff;color:#000}
+.pfgrid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.pftile{display:flex;flex-direction:column;align-items:flex-start;gap:2px;text-align:left;border-radius:14px;padding:12px;color:var(--tx);border:1px solid var(--line);background:var(--card)}
+.pftile b{font-size:16px}.pftile .v{font-size:19px;font-weight:700;margin-top:8px}
+.pftile.okc{background:rgba(63,185,80,.12);border-color:rgba(63,185,80,.45)}.pftile.redc{background:rgba(248,81,73,.12);border-color:rgba(248,81,73,.45)}.pftile.accc{background:rgba(240,160,48,.12);border-color:rgba(240,160,48,.45)}
+.pftile.okc .v,.pftile.okc .p{color:var(--grn)}.pftile.redc .v,.pftile.redc .p{color:var(--red)}.pftile.accc .v,.pftile.accc .p{color:var(--acc)}
+.pfbottom{margin-top:12px;display:flex;flex-direction:column;gap:6px;padding:0 2px}.pfline{font-size:15px}.pfline.big{font-size:16px;border-top:1px solid var(--line);padding-top:8px}
+.ib.on{border-color:var(--acc);color:var(--acc)}
+button.tick{width:34px;height:34px;border-radius:9px;border:2px solid var(--line2);background:var(--bg);display:flex;align-items:center;justify-content:center;color:#0E1116;flex:none;padding:0}
+button.tick.on{background:var(--grn);border-color:var(--grn)}
 textarea.in{width:100%;font-family:var(--mono)}
 #menu{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:20;display:flex;align-items:flex-end;justify-content:center}
 #menu[hidden]{display:none}
@@ -123,6 +137,8 @@ textarea.in{width:100%;font-family:var(--mono)}
 <body>
 <main id="view"></main>
 <nav id="nav">
+  <button data-act="tab:pf" id="nav-pf">
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/></svg>Portafoglio</button>
   <button data-act="tab:etf" id="nav-etf">
     <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M7 7h11l-3-3M17 17H6l3 3"/></svg>ETF</button>
   <button data-act="tab:turbo" id="nav-turbo">

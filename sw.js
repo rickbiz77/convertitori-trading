@@ -1,6 +1,6 @@
 /* Convertitori Trading — funziona anche offline.
    Ad ogni nuova versione cambia il numero qui sotto. */
-const CACHE = 'convertitori-v17';
+const CACHE = 'convertitori-v19';
 const FILES = ['./', 'index.html', 'app.js', 'calc.js', 'double.js', 'manifest.json', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
 
 self.addEventListener('install', e => {
@@ -12,6 +12,7 @@ self.addEventListener('activate', e => {
 // prima la rete (così vedi subito gli aggiornamenti), se non c'è rete usa la copia salvata
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
+  if (new URL(e.request.url).origin !== self.location.origin) return;   // prezzi e cambio: sempre dalla rete, mai salvati
   e.respondWith(
     fetch(e.request).then(r => {
       const copy = r.clone();

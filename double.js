@@ -22,7 +22,15 @@
     const RR1 = mg / d1;
     const r = { E: e.E, S1: e.S1, tps: e.tps, n, d1, gk, mg, g1, RR1, R, noNeed: RR1 >= T - EPS, capped: false, noOp2: false };
     let size1, size2, d2;
-    if (!o.int) {
+    if (p1 >= 1 - EPS) {
+      // solo Op1: tutto il rischio su Op1, niente Op2
+      r.solo = true; r.noOp2 = true; r.noNeed = false; size2 = 0;
+      if (!o.int) size1 = R / d1;
+      else {
+        size1 = Math.floor(R / d1 / n + EPS) * n;
+        if (size1 === 0) { r.err = 'rischio troppo piccolo: servono almeno ' + n + ' azioni (una per TP)'; r.needRisk = n * d1; return r; }
+      }
+    } else if (!o.int) {
       const req = (T - p1 * RR1) / p2;
       d2 = req > 0 ? g1 / req : Infinity;
       if (!(d2 <= d1)) { d2 = d1; r.capped = true; }
@@ -128,11 +136,11 @@
 
   const defaults = () => ({
     id: '', name: '',
-    dir: 'long', tot: '', acc: 'EUR', ins: 'EUR', fx: '',
+    dir: 'long', tot: '', acc: 'EUR', ins: 'EUR', fx: '', usd: false, wPrev: '50', commC: '0,99', commF: '250', bePct: '3',
     nE: 1, quota: 'eq', q: ['', '', ''], E: ['', '', ''],
     own: [false, false, false], oS1: ['', '', ''], oTP: [['', '', '', '', ''], ['', '', '', '', ''], ['', '', '', '', '']],
     S1: '', nTP: 3, TP: ['', '', '', '', ''],
-    w: '50', p1: '', s2l: '', size: 'int', dec: '2', near: '3', sh: [null, null, null],
+    ptk: '', totAuto: true, w: '50', p1: '', s2l: '', s2lE: ['', '', ''], open: [null, null, null], size: 'int', dec: '2', near: '3', sh: [null, null, null],
     etf: false, px: '', en: '', lev: ''
   });
   // più ticker: una scheda per ticker, ognuna con i suoi dati
@@ -147,11 +155,18 @@
       if (old && String(old.E && old.E[0] || '').trim()) { const t = Object.assign(defaults(), old, { id: newId(), name: 'Ticker 1' }); ST.list.push(t); ST.active = t.id; }
     } catch (e) { /* niente */ }
   }
-  ST.list = ST.list.map(t => Object.assign(defaults(), t));
+  ST = Object.assign({ cap: '10000', key: '', closed: [], eq: [], px: {}, eurusd: null }, ST);
+  ST.list = ST.list.map(t => { const x = Object.assign(defaults(), t); if (t.usd === undefined && x.acc !== x.ins) x.usd = true; x.acc = 'EUR'; if (String(x.s2l || '').trim() && !String(x.s2lE[0] || '').trim()) { x.s2lE[0] = x.s2l; x.s2l = ''; } return x; });
   let D = ST.list.find(t => t.id === ST.active) || ST.list[0] || null;
   const save = () => { try { localStorage.setItem(KEY2, JSON.stringify(ST)); } catch (e) { /* pieno */ } };
 
   /* ---- componenti (stesso stile del resto dell'app) ---- */
+  let deSet = false;   // rotella della Double entry aperta
+  // casella con la spunta verde al posto di accendi/spegni
+  const check = (act, on, label) => '<button class="tick' + (on ? ' on' : '') + '" data-da="' + act + '" role="switch" aria-checked="' + (on ? 'true' : 'false') + '" aria-label="' + label + '">' +
+    (on ? '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>' : '') + '</button>';
+  // campo delle impostazioni: quando lo cambi vale per tutti i ticker
+  const gfield = (label, k, v, ph) => '<label class="f"><span class="lh"><span>' + label + '</span></span><input class="in" data-dg="' + k + '" value="' + esc(v) + '" inputmode="decimal" autocomplete="off"' + (ph ? ' placeholder="' + esc(ph) + '"' : '') + '></label>';
   function inp(k, v, o) {
     o = o || {};
     return '<input class="in" data-dk="' + k + '" value="' + esc(v) + '" inputmode="' + (o.mode || 'decimal') + '"' +
@@ -172,6 +187,8 @@
   function p1Of() {
     if (D.w === '50') return 0.5;
     if (D.w === '60') return 0.6;
+    if (D.w === 'solo') return 1;
+    if (!String(D.p1 || '').trim()) return 0.5;   // vuoto = 50
     const v = N(D.p1, 'dec');
     return v >= 1 && v <= 99 ? v / 100 : NaN;
   }
@@ -186,7 +203,7 @@
     return { sh: q.map(x => x / 100) };
   }
   function fxOf() {
-    if (D.acc === D.ins) return 1;
+    if (!D.usd || D.etf) return 1;
     const v = N(D.fx, 'dec');
     return v > 0 ? v : NaN;
   }
@@ -223,8 +240,9 @@
     const one = N(D.tot) * 0.01;
     if (!(one > 0)) { errs.push('Scrivi la Cifra tot rischio.'); bad.add('tot'); }
     const fx = fxOf();
-    if (!(fx > 0)) { errs.push('Scrivi il cambio tra ' + D.acc + ' e ' + D.ins + '.'); bad.add('fx'); }
-    const useLvl = D.w === 'free' && String(D.s2l || '').trim() !== '';
+    if (!(fx > 0)) { errs.push('Scrivi il cambio euro/dollaro.'); bad.add('fx'); }
+    const lvlTyped = i => D.w !== 'solo' && String(D.s2lE[i] || '').trim() !== '';
+    const useLvl = D.w === 'free' && lvlTyped(0);
     let p1 = useLvl ? NaN : p1Of();
     if (!useLvl && !fin(p1)) { errs.push('Peso Op1: scrivi un numero da 1 a 99.'); bad.add('p1'); }
     const shq = sharesOf();
@@ -247,6 +265,10 @@
       etfInfo = { L, sProxy: s };
       if (L < 0) s = -s;   // ETF inverso: sull'ETF la direzione si gira
       if (px > 0 && en > 0) entries = raw.map(e => ({ E: toEtf(e.E), S1: toEtf(e.S1), tps: e.tps.map(toEtf), idx: e.idx }));
+    } else if (D.usd && fx > 0) {
+      // livelli dal grafico in dollari: si calcola tutto in euro, sui prezzi della borsa europea
+      const ce = v => v / fx;
+      entries = raw.map(e => ({ E: ce(e.E), S1: ce(e.S1), tps: e.tps.map(ce), idx: e.idx }));
     }
     if (errs.length) return { errs, bad };
     // ordine dei livelli (sui prezzi su cui si calcola)
@@ -261,61 +283,83 @@
       });
     });
     if (errs.length) return { errs, bad };
-    // ripartizione dal livello S2 scelto sul grafico (calcolata sull'ingresso 1)
+    // S2 scelto sul grafico, uno per ingresso
     let lvl = null;
+    const sotto = s > 0 ? 'sotto' : 'sopra';
+    entries = entries.map(e => {
+      const i = e.idx;
+      if (!lvlTyped(i)) return e;
+      const raw2 = N(D.s2lE[i], 'dec'), L2 = D.etf ? toEtf(raw2) : D.usd ? raw2 / fx : raw2;
+      const d1 = s * (e.E - e.S1), d2 = s * (e.E - L2), lab = D.nE > 1 ? ' dell\'ingresso ' + (i + 1) : '';
+      if (!fin(raw2) || !(d2 > 0)) { errs.push('Stop S2' + lab + ' deve stare ' + sotto + ' l\'ingresso.'); bad.add('s2lE.' + i); return e; }
+      if (!(d2 < d1)) { errs.push('Stop S2' + lab + ' deve stare tra l\'ingresso e S1.'); bad.add('s2lE.' + i); return e; }
+      return Object.assign({}, e, { S2fix: L2 });
+    });
+    if (errs.length) return { errs, bad };
+    // Libero con S2 sul grafico dell'ingresso 1: il peso lo calcola l'app
     if (useLvl) {
-      const e = entries[0], raw2 = N(D.s2l, 'dec');
-      const L2 = D.etf ? toEtf(raw2) : raw2;
+      const e = entries[0], L2 = e.S2fix;
       const d1 = s * (e.E - e.S1), d2 = s * (e.E - L2), gk = e.tps.map(t => s * (t - e.E));
       const RR1 = avg(gk) / d1, g1 = gk[0], RR2 = g1 / d2;
-      const sotto = s > 0 ? 'sotto' : 'sopra', sopra = s > 0 ? 'sopra' : 'sotto';
-      if (!fin(raw2) || !(d2 > 0)) { errs.push('S2 sul grafico deve stare ' + sotto + ' l\'ingresso 1.'); bad.add('s2l'); }
-      else if (!(d2 < d1)) { errs.push('S2 sul grafico deve stare tra l\'ingresso 1 e S1.'); bad.add('s2l'); }
-      else {
+      {
         // peso che porta a RR 1,4 con S2 su quel livello; se non esiste, il peso lo scrivi tu
         const pc = Math.abs(RR2 - RR1) > EPS ? (RR2 - T) / (RR2 - RR1) : NaN;
         const auto = pc >= 0.01 && pc <= 0.99;
         if (auto) p1 = pc;
         else { const m = N(D.p1, 'dec'); p1 = m >= 1 && m <= 99 ? m / 100 : 0.5; }
         lvl = { p1, auto };
-        entries[0] = Object.assign({}, e, { S2fix: L2 });
       }
-      if (errs.length) return { errs, bad };
     }
     const shares = entries.map(e => shq.sh[e.idx]);
-    const res = compute({ s, one, fx, shares, entries, p1, int: true, dec: decOf() });
+    const spec = { s, one, fx: 1, shares, entries, p1, int: true, dec: decOf() };
+    const res = compute(spec);
     res.entries.forEach((r, j) => { r.idx = entries[j].idx; });
     const used = shares.reduce((a, b) => a + b, 0);
     const missing = Array.from({ length: D.nE }, (_, i) => i).filter(i => !entries.some(e => e.idx === i));
-    return { errs, bad, res, s, fx, one, p1, sh: shq.sh, etfInfo, raw, used, missing, lvl };
+    return { errs, bad, res, s, fx: 1, usdFx: D.usd && !D.etf ? fx : null, one, p1, sh: shq.sh, etfInfo, raw, used, missing, lvl, spec };
   }
 
   /* ---- vista ---- */
   function view() {
-    const n = D ? D.nE : 1;
+    const n = D ? D.nE : 1, cur = D && D.usd && !D.etf ? ' ($)' : '';
     let h = '<div class="top"><h1>Double entry</h1>' + (D ? '<div style="display:flex;gap:8px">' +
       '<button class="ib" data-da="tk:ren" aria-label="Rinomina ticker"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg></button>' +
-      '<button class="ib" data-da="tk:del" aria-label="Elimina ticker"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg></button></div>' : '') + '</div>';
+      '<button class="ib" data-da="tk:del" aria-label="Elimina ticker"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg></button>' +
+      '<button class="ib' + (deSet ? ' on' : '') + '" data-da="deset" aria-label="Impostazioni"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button></div>' : '') + '</div>';
+    if (D && deSet) h += '<div class="card" style="border-color:var(--acc)"><div class="ttl">Impostazioni · uguali per tutti i ticker</div><div class="g2">' +
+      gfield('Cifra tot rischio' + (D.totAuto ? ' (segue equity)' : ''), 'tot', D.tot) + gfield('Cambio €/$', 'fx', D.fx, 'es. 1,17') + '</div>' +
+      (!D.totAuto && fin(equityNow()) ? '<button class="lnk" data-da="totauto">Usa l\'equity del Portafoglio (' + C.fmt(equityNow(), 2) + ' €)</button>' : '') +
+      '<button class="btn2" style="width:100%" data-da="fxnow">Cambio di oggi</button><div class="g2">' +
+      gfield('Commissione €', 'commC', D.commC) + gfield('Gratis da €', 'commF', D.commF) + '</div><div class="g3">' +
+      gfield('Sotto il TP %', 'bePct', D.bePct) + gfield('Decimali', 'dec', D.dec) + gfield('Avviso stop %', 'near', D.near) + '</div></div>';
     h += '<div class="chips">' + ST.list.map(t => '<button class="chip' + (D && t.id === D.id ? ' on' : '') + '" data-da="tk:sel:' + t.id + '">' +
       '<span class="tag" style="background:' + (t.dir === 'long' ? 'var(--grn)' : 'var(--red)') + '">' + (t.dir === 'long' ? 'L' : 'S') + '</span>' + esc(t.name) + '</button>').join('') +
       '<button class="chip add" data-da="tk:new" aria-label="Nuovo ticker">+</button></div>';
+    if (D && D.totAuto) { const e = equityNow(); if (fin(e)) D.tot = C.toField(Math.round(e * 100) / 100, 2); }
     if (!D) return h + '<div class="empty">Nessun ticker.<br>Tocca <b class="accc">+</b> per aggiungerne uno e scrivi il nome (es. "BSX").</div>';
+    h += '<div id="de_pos" style="display:contents"></div>';
     // rischio
     h += '<div class="card"><div class="rowsb"><div class="ttl">Rischio</div>' +
       seg('dir', D.dir, [['long', 'Long'], ['short', 'Short']], { long: 'long', short: 'short' }).replace('minmax(0,1fr)', 'auto') + '</div>' +
-      field('Cifra tot rischio (' + D.acc + ')', 'tot', D.tot, { ph: 'es. 10000' }) +
       '<div class="kp" id="de_kp"></div><div id="de_kpe" class="small"></div>' +
-      '<div class="g3"><label class="f"><span class="lh"><span>Valuta conto</span></span>' + ccySel('acc', D.acc) + '</label>' +
-      '<label class="f"><span class="lh"><span>Valuta strumento</span></span>' + ccySel('ins', D.ins) + '</label>' +
-      (D.acc !== D.ins ? field('1 ' + D.acc + ' = ? ' + D.ins, 'fx', D.fx, { ph: '1' }) : '<label class="f"><span class="lh"><span>Cambio</span></span><input class="in ro" value="1" readonly tabindex="-1"></label>') +
-      '</div></div>';
+      (!D.etf ? '<div style="border-top:1px solid var(--line);margin-top:4px;padding-top:10px" class="rowsb"><div class="ttl" style="margin:0">Prezzi in dollari?</div>' +
+      check('usd', D.usd, 'Prezzi in dollari') + '</div>' +
+      (D.usd ? '<div class="small">' + (N(D.fx, 'dec') > 0 ? 'cambio ' + esc(D.fx) + '' : '<span class="redc">manca il cambio: tocca la rotella in alto</span>') + '</div>' : '') : '') +
+      '<div style="border-top:1px solid var(--line);margin-top:4px;padding-top:10px" class="rowsb"><div class="ttl" style="margin:0">Livelli sul proxy?</div>' +
+      check('etf', D.etf, 'Livelli sul proxy') + '</div>' +
+      (D.etf ? '<div class="small">I livelli sono sul grafico del proxy USA: l\'app li converte nei prezzi dell\'ETF che compri e calcola lì.</div><div class="g2">' +
+        field('Ticker proxy', 'ptk', D.ptk, { ph: 'es. SPY', mode: 'text' }) + field('Proxy ora (USD)', 'px', D.px) + field('ETF ora (EUR)', 'en', D.en) + field('Leva ETF', 'lev', D.lev, { ph: '1' }) + '</div>' +
+        '<div class="small" id="de_ratio"></div>' +
+        '<div class="small">Leva: 1 normale, −1 inverso, 2 o 3 a leva, −2 o −3 inverso a leva.</div>' : '') +
+      '</div>';
     // ingressi
     h += '<div class="card"><div class="ttl">Ingressi previsti</div>' + seg('nE', n, [[1, '1'], [2, '2'], [3, '3']]) +
       (n > 1 ? '<div class="small">Scrivi solo gli ingressi che hai. Gli altri li aggiungi quando arrivano.</div>' : '');
     if (n > 1) h += '<div class="small" style="margin-bottom:-4px">Quota di rischio per ingresso</div>' + seg('quota', D.quota, [['eq', 'Uguale'], ['cus', 'Personalizzata']]);
     for (let i = 0; i < n; i++) {
-      h += '<div class="g2">' + field(n > 1 ? 'Ingresso ' + (i + 1) + (i ? ' (quando arriva)' : '') : 'Prezzo di ingresso', 'E.' + i, D.E[i], { cls: n > 1 && D.quota === 'cus' ? '' : 's2' }) +
-        (n > 1 && D.quota === 'cus' ? field('Quota %', 'q.' + i, D.q[i], { ph: C.fmt(100 / n, 2) }) : '') + '</div>';
+      const cus = n > 1 && D.quota === 'cus';
+      h += '<div class="' + (cus ? 'g2' : '') + '">' + field((n > 1 ? 'Ingresso ' + (i + 1) + (i ? ' (quando arriva)' : '') : 'Prezzo di ingresso') + cur, 'E.' + i, D.E[i]) +
+        (cus ? field('Quota %', 'q.' + i, D.q[i], { ph: C.fmt(100 / n, 2) }) : '') + '</div>';
       if (n > 1) {
         h += '<button class="lnk" data-da="own:' + i + '">' + (D.own[i] ? '▾ S1 e TP propri dell\'ingresso ' + (i + 1) : '▸ S1 e TP diversi per l\'ingresso ' + (i + 1)) + '</button>';
         if (D.own[i]) {
@@ -328,27 +372,19 @@
     h += '</div>';
     // stop e TP
     h += '<div class="card"><div class="ttl">Stop e TP' + (n > 1 ? ' (per tutti gli ingressi)' : '') + '</div>' +
-      field('Stop S1', 'S1', D.S1) +
+      field('Stop S1' + cur, 'S1', D.S1) +
+      (D.w !== 'solo' ? (n > 1 ? '<div class="g3">' : '') + Array.from({ length: n }, (_, i) => field((n > 1 ? 'Stop S2 ingr. ' + (i + 1) : 'Stop S2') + cur, 's2lE.' + i, D.s2lE[i], { ph: 'lo calcola l\'app' })).join('') + (n > 1 ? '</div>' : '') : '') +
       '<div class="small" style="margin-bottom:-4px">Numero di TP</div>' + seg('nTP', D.nTP, [[1, '1'], [2, '2'], [3, '3'], [4, '4'], [5, '5']]) +
       '<div class="g3">';
-    for (let k = 0; k < D.nTP; k++) h += field('TP' + (k + 1), 'TP.' + k, D.TP[k]);
+    for (let k = 0; k < D.nTP; k++) h += field('TP' + (k + 1) + cur, 'TP.' + k, D.TP[k]);
     h += '</div>' + (D.nTP > 1 ? '<button class="btn2" data-da="eqtp" style="width:100%">TP equidistanti</button><div class="small">Li calcola dall\'ingresso 1 e dall\'ultimo TP.</div>' : '') +
-      '<div class="small">S2 lo calcola il programma per arrivare a RR totale 1,4.</div></div>';
+      '</div>';
     // operazioni
-    h += '<div class="card"><div class="ttl">Op1 e Op2</div>' +
-      '<div class="small" style="margin-bottom:-4px">Pesi Op1 / Op2</div>' + seg('w', D.w, [['50', '50/50'], ['60', '60/40'], ['free', 'Libero']]) +
-      (D.w === 'free' ? field('S2 sul grafico (facoltativo)', 's2l', D.s2l, { ph: 'es. il POC o un minimo' }) +
-        '<div class="g2">' + field('Peso Op1 (1-99)', 'p1', D.p1, { ph: '50' }) + '<label class="f"><span class="lh"><span>Peso Op2</span></span><input class="in ro" id="de_p2" readonly tabindex="-1"></label></div>' +
-        '<div class="small" id="de_lvlh">Se scrivi S2 sul grafico, il peso lo calcola l\'app per arrivare a RR 1,4.' + (D.nE > 1 ? ' Lo calcola sull\'ingresso 1 e lo usa per tutti.' : '') + '</div>' : '') +
-      '<div class="g2">' + field('Decimali del prezzo', 'dec', D.dec, { mode: 'numeric', ph: '2' }) + field('Avviso stop vicino sotto %', 'near', D.near, { ph: '3' }) + '</div>' +
-      '<div class="small">Op1 (lenta): stop S1, vende in parti uguali su tutti i TP. Op2 (aggressiva): stop S2, vende tutto al TP1.</div></div>';
-    // ETF
-    h += '<div class="card"><div class="rowsb"><div class="ttl">ETF e proxy</div>' +
-      '<button class="btn2" data-da="etf">' + (D.etf ? 'Spegni' : 'Accendi') + '</button></div>' +
-      (D.etf ? '<div class="small">I livelli sopra sono sul proxy: il programma li converte nei prezzi dell\'ETF e calcola lì.</div><div class="g3">' +
-        field('Proxy ora', 'px', D.px) + field('ETF ora', 'en', D.en) + field('Leva ETF', 'lev', D.lev, { ph: '1' }) + '</div>' +
-        '<div class="small">Leva: 1 normale, −1 inverso, 2 o 3 a leva, −2 o −3 inverso a leva.</div>'
-        : '<div class="small">Accendi se i livelli sono sul grafico del proxy USA e compri l\'ETF europeo.</div>') + '</div>';
+    h += '<div class="card"><div class="ttl">Operazioni</div>' + seg('mode', D.w === 'solo' ? 'solo' : 'dbl', [['dbl', 'Op1 + Op2'], ['solo', 'Solo Op1']]) +
+      (D.w !== 'solo' ? '<div class="small" style="margin-bottom:-4px">Pesi Op1 / Op2</div>' + seg('w', D.w, [['50', '50/50'], ['60', '60/40'], ['free', 'Libero']]) : '') +
+      (D.w === 'free' ? '<div class="g2">' + field('Peso Op1 (1-99)', 'p1', D.p1, { ph: '50' }) + '<label class="f"><span class="lh"><span>Peso Op2</span></span><input class="in ro" id="de_p2" readonly tabindex="-1"></label></div>' +
+        '<div class="small" id="de_lvlh"></div>' : '') +
+      '<div class="small">' + (D.w === 'solo' ? 'Solo Op1: tutto il rischio su Op1, stop S1, vende in parti uguali su tutti i TP.' : 'Op1 (lenta): stop S1, vende in parti uguali su tutti i TP. Op2 (aggressiva): stop S2, vende tutto al TP1.') + '</div></div>';
     // risultati
     h += '<div id="de_err" class="warnbox"></div>';
     h += '<div id="de_out"></div>';
@@ -359,6 +395,121 @@
     return '<select class="in" data-dk="' + k + '">' + Object.keys(CCY).map(c => '<option' + (c === v ? ' selected' : '') + '>' + c + '</option>').join('') + '</select>';
   }
 
+  /* ---- posizione aperta: quello che succede dopo l'acquisto ---- */
+  // commissione di un ordine (valore nella valuta dello strumento), restituita nella stessa valuta
+  function commOf(o, v) {
+    const c = N(D.commC, 'dec'), f = N(D.commF);
+    const cc = fin(c) && c >= 0 ? c : 0.99, ff = fin(f) && f >= 0 ? f : 250;
+    return Math.abs(v) / o.fx < ff ? cc * o.fx : 0;
+  }
+  function posState(o) {
+    const st = { rem1: o.q1, rem2: o.q2, stop1: o.S1, stop2: o.S2, real: 0, tp: 0, log: [] };
+    // acquisto: due ordini (Op1 e Op2)
+    const cb = commOf(o, o.q1 * o.E) + (o.q2 > 0 ? commOf(o, o.q2 * o.E) : 0);
+    st.real -= cb; st.log.push({ t: o.t, txt: 'aperto: ' + (o.q1 + o.q2) + ' azioni a %E · comm. ' + 'C' + cb });
+    o.ev.forEach(x => {
+      if (x.type === 'tp') {
+        const k = st.tp, last = k === o.n - 1;
+        const sell1 = last ? st.rem1 : Math.min(st.rem1, o.q1 / o.n), sell2 = k === 0 ? st.rem2 : 0, q = sell1 + sell2;
+        const g = q * o.s * (o.tps[k] - o.E), c = q > 0 ? commOf(o, q * o.tps[k]) : 0;
+        st.real += g - c; st.rem1 -= sell1; st.rem2 -= sell2; st.tp++;
+        st.log.push({ t: x.t, txt: 'TP' + (k + 1) + ' preso: venduti ' + q + ' a %T' + k + ' · G' + g + ' · comm. C' + c });
+      } else if (x.type === 'stop') { st['stop' + x.op] = x.v; st.log.push({ t: x.t, txt: 'stop Op' + x.op + ' a %V' + x.v }); }
+      else if (x.type === 'sl') {
+        const r = st['rem' + x.op], L = st['stop' + x.op], g = r * o.s * (L - o.E), c = r > 0 ? commOf(o, r * L) : 0;
+        st.real += g - c; st['rem' + x.op] = 0;
+        st.log.push({ t: x.t, txt: 'stop Op' + x.op + ' preso: venduti ' + r + ' a %V' + L + ' · G' + g + ' · comm. C' + c });
+      }
+    });
+    // uscita agli stop (ogni operazione è un ordine)
+    const exitAt = (rem, L) => rem > 0 ? rem * o.s * (L - o.E) - commOf(o, rem * L) : 0;
+    st.exitAt = exitAt;
+    st.atStop = st.real + exitAt(st.rem1, st.stop1) + exitAt(st.rem2, st.stop2);
+    // da adesso: i TP rimasti
+    let all = st.real, r1 = st.rem1, r2 = st.rem2;
+    const sells = [];
+    for (let k = st.tp; k < o.n; k++) {
+      const s1 = k === o.n - 1 ? r1 : Math.min(r1, o.q1 / o.n), s2 = k === 0 ? r2 : 0, q = s1 + s2;
+      sells.push({ k, sell: q });
+      all += q * o.s * (o.tps[k] - o.E) - (q > 0 ? commOf(o, q * o.tps[k]) : 0); r1 -= s1; r2 -= s2;
+    }
+    st.all = all; st.sells = sells;
+    // da adesso: arriva al TPk e poi tornano gli stop
+    st.back = [];
+    let real = st.real; r1 = st.rem1; r2 = st.rem2;
+    for (let k = st.tp; k < o.n - 1; k++) {
+      const s1 = Math.min(r1, o.q1 / o.n), s2 = k === 0 ? r2 : 0, q = s1 + s2;
+      real += q * o.s * (o.tps[k] - o.E) - (q > 0 ? commOf(o, q * o.tps[k]) : 0); r1 -= s1; r2 -= s2;
+      st.back.push({ k, v: real + exitAt(r1, st.stop1) + exitAt(r2, st.stop2) });
+    }
+    st.closed = st.rem1 <= 0 && st.rem2 <= 0;
+    return st;
+  }
+  // risultato dell'ingresso se scatta lo stop di op messo a v
+  function resultIf(o, st, op, v) {
+    // incassato + questa operazione chiusa a v (l'altra, se è ancora aperta, non si conta)
+    return st.real + st.exitAt(st['rem' + op], v);
+  }
+  // pareggio: le azioni rimaste escono a 0, commissione della vendita compresa
+  function beStop(o, st, op, dec) {
+    const rem = st['rem' + op];
+    if (!(rem > 0)) return NaN;
+    // pareggio vero: prezzo di ingresso + la commissione della vendita
+    const entry = towardEntry(o.E + o.s * commOf(o, rem * o.E) / rem, o.s, dec);
+    if (st.tp < 2) return entry;
+    // segue i TP: dal TP2 in poi va una % sotto il TP precedente, mai sotto l'ingresso
+    const pc = N(D.bePct, 'dec'), m = (fin(pc) && pc >= 0 ? pc : 3) / 100, f = Math.pow(10, dec);
+    const lvl = Math.round(o.tps[st.tp - 2] * (1 - o.s * m) * f) / f;
+    return o.s * (lvl - entry) > 0 ? lvl : entry;
+  }
+  // stop a 0 €: tutto l'ingresso chiude a 0, commissioni comprese
+  function zeroStop(o, st, op, dec) {
+    const rem = st['rem' + op];
+    if (!(rem > 0)) return NaN;
+    const other = op === 1 ? st.exitAt(st.rem2, st.stop2) : st.exitAt(st.rem1, st.stop1);
+    const z = towardEntry(o.E - o.s * (st.real + other - commOf(o, rem * o.E)) / rem, o.s, dec);
+    const orig = op === 1 ? o.S1 : o.S2;   // mai più largo dello stop di partenza
+    return fin(orig) && o.s * (z - orig) < 0 ? orig : z;
+  }
+  function posView(i, o, money, pr, sz) {
+    const st = posState(o), dec = decOf(), toAcc = x => x / o.fx;
+    const cl = x => x >= 0 ? 'okc' : 'redc', sg = x => (x > 0.004 ? '+' : x < -0.004 ? '−' : '') + money(Math.abs(toAcc(x)));
+    const day = t => new Date(t).toLocaleDateString('it-IT', { day: '2-digit', month: '2-digit' });
+    let h = '<div class="card" style="border-color:var(--acc)"><div class="rowsb"><div class="ttl">Posizione aperta' + (D.nE > 1 ? ' · ingresso ' + (i + 1) : '') + '</div>' +
+      '<span class="small">dal ' + day(o.t) + ' a ' + pr(o.E) + '</span></div>';
+    if (!autoOk(o) && !st.closed) h += '<label class="f"><span class="lh"><span>Prezzo corrente €</span></span><input class="in" data-pmi="' + i + '" value="' + esc(o.pxMan || '') + '" placeholder="scrivi il prezzo" inputmode="decimal" autocomplete="off"></label>';
+    { const pe = priceEur(o), rem = st.rem1 + st.rem2; if (fin(pe) && rem > 0) { const nowPl = st.real + rem * o.s * (pe - o.E); h += '<div class="rowsb"><span>Ora (' + C.fmt(pe, 2) + ' € · ' + (autoOk(o) ? 'da Finnhub' : 'scritto da te') + ')</span><b class="mono ' + colr(nowPl / o.fx) + '" style="font-size:18px">' + sgE(nowPl / o.fx) + '</b></div>'; } }
+
+    h += '<div class="kp"><div class="k">Incassato<b class="' + cl(st.real) + '">' + sg(st.real) + '</b></div>' +
+      '<div class="k">Se scattano gli stop<b class="' + cl(st.atStop) + '">' + sg(st.atStop) + '</b></div>' +
+      '<div class="k">Se prende i TP rimasti<b class="' + cl(st.all) + '">' + sg(st.all) + '</b></div></div>';
+    if (st.closed) h += '<div class="small" style="color:var(--tx)">Posizione chiusa. Risultato: <b class="' + cl(st.real) + '">' + sg(st.real) + '</b></div>';
+    [[1, 'Op1', st.rem1, st.stop1], [2, 'Op2', st.rem2, st.stop2]].forEach(([op, name, rem, stop]) => {
+      if (!(rem > 0)) return;
+      const be = beStop(o, st, op, dec), z = zeroStop(o, st, op, dec);
+      const btn = (act, lab, v) => '<button class="bebtn" data-da="po:' + act + ':' + i + ':' + op + '"><b>' + lab + '</b><span class="mono">' + pr(v) + '</span><span class="small">se scatta: <span class="' + cl(resultIf(o, st, op, v)) + '">' + sg(resultIf(o, st, op, v)) + '</span></span></button>';
+      h += '<div class="deo"><div class="rowsb"><b>' + name + ' · ' + sz(rem) + ' azioni</b><button class="btn2" style="height:30px" data-da="po:sl:' + i + ':' + op + '">Stop preso</button></div>' +
+        '<label class="f"><span class="lh"><span>Stop attuale</span></span><input class="in" data-pk="' + i + ':' + op + '" value="' + esc(C.fmt(stop, dec)) + '" inputmode="decimal" autocomplete="off"></label>' +
+        // prima del TP1 non si tocca niente; dopo il TP1: pareggio e stop a 0 €; dopo il TP2 e oltre: stop al TP precedente e pareggio
+        (st.tp >= 1 ? '<div class="g2">' + btn('be', 'Stop a pareggio', be) + (fin(z) ? btn('zero', 'Stop a 0 €', z) : '') + '</div>' : '') + '</div>';
+    });
+    if (!st.closed && st.tp < o.n) {
+      h += '<div class="deo"><b>Prossime vendite</b><div class="mono" style="font-size:13px;line-height:1.6">' +
+        st.sells.map(x => 'TP' + (x.k + 1) + ' ' + pr(o.tps[x.k]) + ': ' + (o.s > 0 ? 'vendi ' : 'ricompra ') + sz(x.sell) + ' azioni').join('<br>') + '</div>' +
+        '<button class="btn" style="width:100%;margin-top:6px" data-da="po:tp:' + i + '">TP' + (st.tp + 1) + ' preso</button></div>';
+      const row = (lab, v) => '<div class="tr" style="grid-template-columns:2fr 1fr;font-size:12px"><span style="font-family:-apple-system,system-ui,sans-serif">' + lab + '</span><span class="r ' + cl(v) + '">' + sg(v) + '</span></div>';
+      h += '<div class="deo"><b>Cosa succede da adesso</b><div class="tbl">' + row('Prende i TP rimasti', st.all) +
+        st.back.map(b => row('TP' + (b.k + 1) + ', poi tornano gli stop', b.v)).join('') + row('Scattano gli stop', st.atStop) + '</div></div>';
+    }
+    const fmtLog = txt => txt.replace(/%E/g, pr(o.E)).replace(/%T(\d)/g, (m, k) => pr(o.tps[+k])).replace(/%V(-?[\d.e+-]+)/g, (m, v) => pr(+v))
+      .replace(/G(-?[\d.e+-]+)/g, (m, v) => sg(+v)).replace(/C(-?[\d.e+-]+)/g, (m, v) => money(toAcc(+v)));
+    h += '<div class="deo"><div class="rowsb"><b>Storico</b>' + (o.ev.length ? '<button class="btn2" style="height:30px" data-da="po:undo:' + i + '">Annulla ultima</button>' : '') + '</div>' +
+      '<div class="small" style="line-height:1.7">' + st.log.map(l => day(l.t) + ' · ' + fmtLog(l.txt)).join('<br>') + '</div>' +
+      (st.closed ? '<button class="btn2" style="width:100%" data-da="po:arch:' + i + '">Archivia (il risultato resta nel Portafoglio)</button>'
+        : '<button class="lnk" data-da="po:del:' + i + '" style="color:var(--red)">Togli questa posizione</button>') + '</div>';
+    return h + '</div>';
+  }
+
   /* ---- risultati ---- */
   function outputs() {
     if (!D || !$('de_out')) return;
@@ -367,8 +518,9 @@
     const pr = x => fin(x) ? C.fmt(x, dec) : '—';
     const sz = x => fin(x) ? C.fmt(x, 0) : '—';
     const rr = x => fin(x) ? C.fmt(x, 2) : '—';
+    if ($('de_ratio')) { const px = N(D.px, 'dec'), en = N(D.en, 'dec'); $('de_ratio').textContent = px > 0 && en > 0 ? 'Rapporto: 1 punto del proxy = ' + C.fmt(en / px, 4) + ' € sull\'ETF (con leva 1).' : ''; }
     const ev = evaluate();
-    const useLvl = D.w === 'free' && String(D.s2l || '').trim() !== '';
+    const useLvl = D.w === 'free' && String(D.s2lE[0] || '').trim() !== '';
     const pin = document.querySelector('[data-dk="p1"]');
     if (pin) {
       const auto = useLvl && ev.lvl && ev.lvl.auto;
@@ -380,7 +532,7 @@
     const pAuto = !!(ev.lvl && ev.lvl.auto);
     if ($('de_lvlh')) $('de_lvlh').textContent = useLvl && ev.lvl && !pAuto
       ? 'Con S2 a questo livello nessun peso dà esattamente RR 1,4: il peso di Op1 lo scrivi tu (vuoto = 50). L\'RR vero è nel risultato.'
-      : 'Se scrivi S2 sul grafico, il peso lo calcola l\'app per arrivare a RR 1,4.' + (D.nE > 1 ? ' Lo calcola sull\'ingresso 1 e lo usa per tutti.' : '');
+      : 'Se scrivi lo Stop S2' + (D.nE > 1 ? ' dell\'ingresso 1' : '') + ', il peso lo calcola l\'app per arrivare a RR 1,4.' + (D.nE > 1 ? ' Lo usa per tutti gli ingressi.' : '');
     if ($('de_p2')) $('de_p2').value = fin(pEff) ? C.fmt(100 - pEff * 100, pAuto ? 1 : 0) : '';
     // riquadro rischio
     const one = N(D.tot) * 0.01, shq = sharesOf(), p1 = pEff;
@@ -397,6 +549,7 @@
     document.querySelectorAll('[data-dk]').forEach(el => { el.style.borderColor = ev.bad.has(el.dataset.dk) ? 'var(--red)' : ''; });
     const warn = [];
     if (!ev.res) {
+      if ($('de_pos')) $('de_pos').innerHTML = (D.open || []).map((o, i) => o && i < D.nE ? posView(i, o, money, pr, sz) : '').join('');
       $('de_err').innerHTML = ev.errs.map(x => '<div>⚠︎ ' + esc(x) + '</div>').join('');
       $('de_out').innerHTML = '';
       return;
@@ -406,9 +559,9 @@
     R.entries.forEach((e, i) => {
       const lab = multi ? 'Ingresso ' + (e.idx + 1) + ': ' : '';
       if (e.err) { warn.push(lab + e.err + (e.needRisk ? ' (rischio minimo ' + money(toAcc(e.needRisk)) + ').' : '.')); return; }
-      if (e.noNeed) warn.push(lab + 'Op1 da sola fa già RR ' + C.fmt(e.RR1, 2) + ': la seconda operazione non serve per arrivare a 1,4.');
+      if (e.noNeed && !e.solo) warn.push(lab + 'Op1 da sola fa già RR ' + C.fmt(e.RR1, 2) + ': la seconda operazione non serve per arrivare a 1,4.');
       if (e.capped && !e.noOp2) warn.push(lab + 'obiettivo già superato: S2 uguale a S1.');
-      if (e.noOp2) warn.push(lab + 'con size intere Op2 non ha nemmeno 1 pezzo: non c\'è.');
+      if (e.noOp2 && !e.solo) warn.push(lab + 'con size intere Op2 non ha nemmeno 1 pezzo: non c\'è.');
       const near = N(D.near, 'dec');
       if (!e.noOp2 && fin(near) && e.d2 / e.E * 100 < near) warn.push(lab + 'S2 a ' + C.fmt(e.d2 / e.E * 100, 2) + '% dall\'ingresso: stop molto vicino, scatta facilmente.');
       for (let j = 0; j < i; j++) {
@@ -425,8 +578,13 @@
 
     const ok = R.entries.map(e => ({ e, i: e.idx })).filter(x => !x.e.err);
     const s2txt = e => e.noOp2 ? '—' : pr(e.S2) + (D.etf ? ' <span class="small">(proxy ' + pr(toProxy(e.S2)) + ')</span>' : '');
+    // posizioni aperte: in cima alla pagina, subito sotto i ticker
+    let ph = '';
+    (D.open || []).forEach((o, i) => { if (o && i < D.nE) ph += posView(i, o, money, pr, sz); });
+    if ($('de_pos')) $('de_pos').innerHTML = ph;
+    let h = '';
     // in alto, grandi
-    let h = '<div class="card cost"><div class="ttl">Risultato</div>';
+    h += '<div class="card cost"><div class="ttl">' + ((D.open || []).some(Boolean) ? 'Risultato' : 'Risultato') + '</div>';
     h += '<div class="rowsb" style="align-items:baseline"><span>RR totale</span><b class="mono" style="font-size:28px;color:var(--tx)">' + rr(R.tot.RR) + '</b></div>';
     if (!multi) {
       const e = ok[0].e;
@@ -445,13 +603,17 @@
     }
     h += '</div>';
 
-    // cifre da inserire
+    // cifre da inserire: prezzi in euro, per la borsa europea
+    const prEu = v => pr(v) + ' €';
+    const prE = v => pr(v) + ' €' + (ev.usdFx ? ' <span class="small">(' + pr(v * ev.usdFx) + ' $)</span>' : '');
     const act = s > 0 ? 'Compra' : 'Vendi';
+    const openBtn = i => (D.open || [])[i] ? '<div class="small" style="color:var(--acc)">✓ Aperta: la segui in "Posizione aperta" in alto.</div>'
+      : '<button class="btn" style="width:100%;margin-top:8px" data-da="po:open:' + i + '">Ho comprato' + (multi ? ' l\'ingresso ' + (i + 1) : '') + '</button>';
     const rows = [];
     ok.forEach(({ e, i }) => {
-      const tp1 = e.tps.map((t, k) => 'TP' + (k + 1) + ' ' + pr(t) + ' × ' + sz(e.size1 / e.n));
+      const tp1 = e.tps.map((t, k) => 'TP' + (k + 1) + ' ' + prEu(t) + ' × ' + sz(e.size1 / e.n));
       rows.push({ i, op: 'Op1', size: e.size1, price: e.E, stop: e.S1, tp: tp1, risk: e.risk1, gain: e.gain1 });
-      if (!e.noOp2) rows.push({ i, op: 'Op2', size: e.size2, price: e.E, stop: e.S2, tp: ['TP1 ' + pr(e.tps[0]) + ' × ' + sz(e.size2)], risk: e.risk2, gain: e.gain2 });
+      if (!e.noOp2) rows.push({ i, op: 'Op2', size: e.size2, price: e.E, stop: e.S2, tp: ['TP1 ' + prEu(e.tps[0]) + ' × ' + sz(e.size2)], risk: e.risk2, gain: e.gain2 });
     });
     const rowText = r => (multi ? 'Ingresso ' + (r.i + 1) + ' · ' : '') + r.op + ' · ' + act + ' ' + sz(r.size) + ' a ' + pr(r.price) + ' · Stop ' + pr(r.stop) + ' · ' + r.tp.join(' · ') + ' · Rischio ' + money(toAcc(r.risk)) + ' · Guadagno ' + money(toAcc(r.gain));
     DE._rows = rows.map(rowText);
@@ -461,19 +623,20 @@
       const cash = r.size * r.price / fx;
       h += '<div class="deo"><b>' + (multi ? 'Ingresso ' + (r.i + 1) + ' · ' : '') + r.op + '</b>' +
         '<div style="font-size:15px"><span class="' + (s > 0 ? 'okc' : 'redc') + '" style="font-weight:700">' + act + ':</span> <b>' + sz(r.size) + ' azioni</b> · <b>' + money(cash) + '</b></div>' +
-        '<div class="mono" style="font-size:13px;line-height:1.6">Prezzo ' + pr(r.price) + '<br>Stop ' + pr(r.stop) + '<br>' + r.tp.join('<br>') + '</div>' +
+        '<div class="mono" style="font-size:13px;line-height:1.6">Prezzo ' + prEu(r.price) + '<br>Stop ' + prEu(r.stop) + '<br>' + r.tp.join('<br>') + '</div>' +
         '<div class="small">Rischio <span class="redc">' + money(toAcc(r.risk)) + '</span> · Guadagno <span class="okc">' + money(toAcc(r.gain)) + '</span> · RR <b style="color:var(--tx)">' + rr(r.gain / r.risk) + '</b></div></div>';
       // dopo l'ultima operazione di un ingresso: il totale da comprare e da vendere a ogni TP
       const next = rows[j + 1];
-      if (!next || next.i !== r.i) {
+      if ((!next || next.i !== r.i) && D.w !== 'solo') {
         const e = R.entries.find(x => x.idx === r.i), q = e.size1 + (e.noOp2 ? 0 : e.size2);
         const sell = e.tps.map((t, k) => e.size1 / e.n + (k === 0 && !e.noOp2 ? e.size2 : 0));
         h += '<div class="deo" style="border:1px solid var(--acc);border-radius:10px;padding:10px;margin-top:8px">' +
           '<b>Totale' + (multi ? ' ingresso ' + (r.i + 1) : '') + ' (Op1 + Op2)</b>' +
           '<div style="font-size:15px"><span class="' + (s > 0 ? 'okc' : 'redc') + '" style="font-weight:700">' + act + ':</span> <b>' + sz(q) + ' azioni</b> · <b>' + money(q * e.E / fx) + '</b></div>' +
-          '<div class="mono" style="font-size:13px;line-height:1.6">' + e.tps.map((t, k) => 'TP' + (k + 1) + ' ' + pr(t) + ': ' + (s > 0 ? 'vendi ' : 'ricompra ') + sz(sell[k]) + ' azioni').join('<br>') + '</div>' +
-          '<div class="small">Rischio <span class="redc">' + money(toAcc(e.risk)) + '</span> · Guadagno <span class="okc">' + money(toAcc(e.gain)) + '</span> · RR <b style="color:var(--tx)">' + rr(e.RRtot) + '</b></div></div>';
+          '<div class="mono" style="font-size:13px;line-height:1.6">' + e.tps.map((t, k) => 'TP' + (k + 1) + ' ' + prE(t) + ': ' + (s > 0 ? 'vendi ' : 'ricompra ') + sz(sell[k]) + ' azioni').join('<br>') + '</div>' +
+          '<div class="small">Rischio <span class="redc">' + money(toAcc(e.risk)) + '</span> · Guadagno <span class="okc">' + money(toAcc(e.gain)) + '</span> · RR <b style="color:var(--tx)">' + rr(e.RRtot) + '</b></div>' + openBtn(r.i) + '</div>';
       }
+      if ((!next || next.i !== r.i) && D.w === 'solo') h += openBtn(r.i);
     });
     h += '</div>';
 
@@ -483,18 +646,28 @@
     const nT = D.nTP;
     const sc = [['Tocca tutti i TP', e => e.sc.all]];
     for (let k = 1; k < nT; k++) sc.push([k === 1 ? 'TP1, poi torna a S1' : 'TP' + k + ', poi torna a S1', e => e.sc.back[k - 1]]);
-    sc.push(['Scatta S2, poi Op1 fa tutti i TP', e => e.sc.s2]);
+    if (D.w !== 'solo') sc.push(['Scatta S2, poi Op1 fa tutti i TP', e => e.sc.s2]);
     sc.push(['Va subito a S1', e => e.sc.stop]);
-    const cols = '1.8fr ' + ok.map(() => '1fr').join(' ') + (multi ? ' 1fr' : '');
+    // confronto: stesso rischio, tutto su Op1
+    const solo = D.w === 'solo';
+    let alt = null;
+    if (!solo) {
+      alt = compute(Object.assign({}, ev.spec, { p1: 1, entries: ev.spec.entries.map(e => Object.assign({}, e, { S2fix: undefined })) }));
+      alt.entries.forEach((r, j) => { r.idx = ev.spec.entries[j].idx; });
+    }
+    const altOk = alt ? alt.entries.filter(e => !e.err && ok.some(x => x.i === e.idx)) : [];
+    const cols = '1.8fr ' + ok.map(() => '1fr').join(' ') + (multi ? ' 1fr' : '') + (alt ? ' 1fr' : '');
     h += '<div class="card"><div class="ttl">Cosa succede se</div><div class="tbl"><div class="tr h" style="grid-template-columns:' + cols + '"><span></span>' +
-      ok.map(x => '<span class="r">' + (multi ? 'Ingr. ' + (x.i + 1) : 'Risultato') + '</span>').join('') + (multi ? '<span class="r">Totale</span>' : '') + '</div>';
+      ok.map(x => '<span class="r">' + (multi ? 'Ingr. ' + (x.i + 1) : solo ? 'Risultato' : 'Op1+Op2') + '</span>').join('') + (multi ? '<span class="r">Totale</span>' : '') +
+      (alt ? '<span class="r" style="color:var(--acc)">Solo Op1</span>' : '') + '</div>';
     sc.forEach(([lab, f]) => {
       const v = ok.map(x => f(x.e));
       const tot = v.reduce((a, b) => a + (fin(b) ? b : 0), 0);
-      h += '<div class="tr" style="grid-template-columns:' + cols + ';font-size:12px"><span style="font-family:-apple-system,system-ui,sans-serif">' + lab + '</span>' + v.map(cell).join('') + (multi ? cell(tot) : '') + '</div>';
+      // Solo Op1 non ha S2: "scatta S2" per lui vuol dire che tocca tutti i TP
+      const av = altOk.reduce((a, e) => { const x = f(e); return a + (fin(x) ? x : e.sc.all); }, 0);
+      h += '<div class="tr" style="grid-template-columns:' + cols + ';font-size:12px"><span style="font-family:-apple-system,system-ui,sans-serif">' + lab + '</span>' + v.map(cell).join('') + (multi ? cell(tot) : '') + (alt ? cell(av) : '') + '</div>';
     });
-    h += '</div><div class="small">Importi in ' + D.acc + '.' + (ok.some(x => x.e.capped) ? ' Dove S2 = S1, "scatta S2" vuol dire stop di tutte e due.' : '') +
-      (multi ? ' Il totale suppone che tutti gli ingressi siano stati eseguiti prima del TP1.' : '') + '</div></div>';
+    h += '</div>' + (multi ? '<div class="small">Il totale suppone che tutti gli ingressi siano stati eseguiti prima del TP1.</div>' : '') + '</div>';
 
     // grafico livelli
     h += '<div class="card"><div class="ttl">Livelli</div>' + chart(ok.map(x => x.e), pr) + '</div>';
@@ -549,6 +722,7 @@
     const k = ev.target.dataset && ev.target.dataset.dk;
     if (!k) return;
     setKey(k, ev.target.value);
+    if (k === 'tot') D.totAuto = false;
     const m = /^E\.(\d)$/.exec(k);
     if (m) { const i = +m[1]; if (!String(ev.target.value).trim()) D.sh[i] = null; else if (!fin(D.sh[i])) D.sh[i] = 1 / D.nE; }
     save();
@@ -556,6 +730,18 @@
     outputs();
   });
   document.addEventListener('change', ev => {
+    const pmi = ev.target.dataset && ev.target.dataset.pmi;
+    if (pmi !== undefined && D && D.open[+pmi]) { D.open[+pmi].pxMan = ev.target.value.trim(); save(); rerender(); return; }
+    const dg = ev.target.dataset && ev.target.dataset.dg;
+    if (dg && D) { const v = ev.target.value; ST.list.forEach(t => { t[dg] = v; if (dg === 'tot') t.totAuto = false; }); save(); rerender(); return; }
+    const ck = ev.target.dataset && ev.target.dataset.ck;
+    if (ck && D) { D[ck] = ev.target.value; save(); rerender(); return; }
+    const pk = ev.target.dataset && ev.target.dataset.pk;
+    if (pk && D) {
+      const [i, op] = pk.split(':').map(Number), o = D.open[i], v = N(ev.target.value, 'dec');
+      if (o && fin(v) && v > 0) { o.ev.push({ t: Date.now(), type: 'stop', op, v }); save(); }
+      rerender(); return;
+    }
     const k = ev.target.dataset && ev.target.dataset.dk;
     if (k === 'acc' || k === 'ins') { setKey(k, ev.target.value); save(); rerender(); }
   });
@@ -585,7 +771,7 @@
         const name = prompt('Nome del ticker (es. "BSX")', '');
         if (name === null) return;
         const t = Object.assign(defaults(), { id: newId(), name: name.trim().toUpperCase() || 'Ticker ' + (ST.list.length + 1) });
-        if (D) ['tot', 'acc', 'ins', 'fx', 'w', 'dec', 'near'].forEach(k => { t[k] = D[k]; });   // stesse impostazioni dell'ultimo
+        if (D) ['tot', 'totAuto', 'fx', 'w', 'wPrev', 'dec', 'near', 'commC', 'commF', 'bePct'].forEach(k => { t[k] = D[k]; });   // stesse impostazioni dell'ultimo
         ST.list.push(t); D = t; ST.active = t.id;
       } else if (a[1] === 'ren' && D) {
         const name = prompt('Nuovo nome', D.name);
@@ -600,6 +786,23 @@
       save(); rerender(); window.scrollTo(0, 0); return;
     }
     if (!D) return;
+    if (a[0] === 'po') {
+      const i = +a[2], o = D.open[i], now = Date.now(), dec = decOf();
+      if (a[1] === 'open') {
+        const ev = evaluate(), e = ev.res && ev.res.entries.find(x => x.idx === i);
+        if (!e || e.err) return;
+        D.open[i] = { t: now, E: e.E, S1: e.S1, S2: e.noOp2 ? NaN : e.S2, tps: e.tps.slice(), n: e.n, q1: e.size1, q2: e.noOp2 ? 0 : e.size2, fx: ev.fx, s: ev.s, ev: [],
+          sym: (D.etf ? D.ptk || '' : D.name || '').trim().toUpperCase(), etf: D.etf ? { px0: N(D.px, 'dec'), en0: N(D.en, 'dec'), lev: levOf() } : null };
+      } else if (!o) return;
+      else if (a[1] === 'tp') o.ev.push({ t: now, type: 'tp' });
+      else if (a[1] === 'be') { const v = beStop(o, posState(o), +a[3], dec); if (fin(v)) o.ev.push({ t: now, type: 'stop', op: +a[3], v }); }
+      else if (a[1] === 'zero') { const z = zeroStop(o, posState(o), +a[3], dec); if (fin(z)) o.ev.push({ t: now, type: 'stop', op: +a[3], v: z }); }
+      else if (a[1] === 'sl') { if (!confirm('Lo stop di Op' + a[3] + ' è scattato?')) return; o.ev.push({ t: now, type: 'sl', op: +a[3] }); }
+      else if (a[1] === 'undo') o.ev.pop();
+      else if (a[1] === 'arch') { const st = posState(o); ST.closed = ST.closed || []; ST.closed.push({ name: D.name, t: now, res: st.real / o.fx }); D.open[i] = null; }
+      else if (a[1] === 'del') { if (!confirm('Togliere questa posizione? Lo storico va perso.')) return; D.open[i] = null; }
+      save(); rerender(); return;
+    }
     switch (a[0]) {
       case 'dir': D.dir = a[1]; break;
       case 'nE': {
@@ -615,6 +818,11 @@
       case 'w': D.w = a[1]; break;
       case 'own': D.own[+a[1]] = !D.own[+a[1]]; break;
       case 'etf': D.etf = !D.etf; break;
+      case 'fxnow': fxToday(); return;
+      case 'totauto': ST.list.forEach(t => { t.totAuto = true; }); break;
+      case 'deset': deSet = !deSet; break;
+      case 'usd': D.usd = !D.usd; D.ins = D.usd ? 'USD' : 'EUR'; break;
+      case 'mode': if (a[1] === 'solo') { if (D.w !== 'solo') D.wPrev = D.w; D.w = 'solo'; } else D.w = D.wPrev && D.wPrev !== 'solo' ? D.wPrev : '50'; break;
       case 'eqtp': {
         const E = N(D.E[0], 'dec'), last = N(D.TP[D.nTP - 1], 'dec'), dec = decOf(), f = Math.pow(10, dec);
         if (!fin(E) || !fin(last)) { const el = $('de_err'); if (el) el.innerHTML = '<div>⚠︎ Per i TP equidistanti scrivi l\'ingresso 1 e l\'ultimo TP.</div>'; return; }
@@ -631,6 +839,155 @@
     save(); rerender();
   });
 
-  const DE = { view, outputs, core };
+  /* ================= Portafoglio ================= */
+  const eur = x => fin(x) ? C.fmt(x, 2) + ' €' : '—';
+  const sgE = x => fin(x) ? (x > 0.004 ? '+' : x < -0.004 ? '−' : '') + C.fmt(Math.abs(x), 2) + ' €' : '—';
+  const colr = x => !fin(x) ? '' : x > 2 ? 'okc' : x < -2 ? 'redc' : 'accc';   // in pari = ±2 €
+  // prezzo di adesso in euro di una posizione aperta
+  // prezzo automatico: Finnhub l'ha trovato (e non è segnato "non trovato")
+  const autoOk = o => !!(o.sym && ST.px[o.sym] && ST.px[o.sym].p > 0 && !(ST.nf || {})[o.sym]);
+  function priceEur(o) {
+    if (!autoOk(o)) { const m = N(o.pxMan, 'dec'); return m > 0 ? m : NaN; }
+    const q = ST.px[o.sym]; if (!q || !(q.p > 0)) return NaN;
+    if (o.etf) { const e = o.etf; return e.en0 * (1 + (e.lev || 1) * (q.p / e.px0 - 1)); }
+    const fx = ST.eurusd && ST.eurusd.v; return fx > 0 ? q.p / fx : NaN;
+  }
+  function openRows() {
+    const rows = [];
+    ST.list.forEach(t => (t.open || []).forEach((o, i) => {
+      if (!o || i >= t.nE) return;
+      const saveD = D; D = t; const st = posState(o); D = saveD;   // le commissioni sono della scheda del ticker
+      const pe = priceEur(o), rem = st.rem1 + st.rem2;
+      const pl = (st.real + (rem > 0 ? (fin(pe) ? rem * o.s * (pe - o.E) : NaN) : 0)) / o.fx;
+      rows.push({ name: t.name + (t.nE > 1 ? ' (' + (i + 1) + ')' : ''), tk: t, i, o, st, pe, pl, atStop: st.atStop / o.fx, closed: st.closed });
+    }));
+    return rows;
+  }
+  function equityNow() {
+    const cap = N(ST.cap); if (!(cap > 0)) return NaN;
+    const rows = openRows(), cl = (ST.closed || []).reduce((a, c) => a + c.res, 0);
+    // senza prezzo di adesso conta solo quello già incassato
+    return cap + cl + rows.reduce((a, r) => a + (fin(r.pl) ? r.pl : r.st.real / r.o.fx), 0);
+  }
+  let pfPer = 'MAX', pfSet = false;
+  const icon = path => '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">' + path + '</svg>';
+  function pfView() {
+    let h = '<div class="top"><h1>Portafoglio</h1><div style="display:flex;gap:8px">' +
+      '<button class="ib" data-pa="refresh" aria-label="Aggiorna prezzi">' + icon('<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>') + '</button>' +
+      '<button class="ib" data-pa="set" aria-label="Impostazioni">' + icon('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>') + '</button></div></div>';
+    if (pfSet) h += '<div class="card"><div class="ttl">Impostazioni</div><div class="g2">' +
+      '<label class="f"><span class="lh"><span>Capitale di partenza €</span></span><input class="in" data-pf="cap" value="' + esc(ST.cap) + '" inputmode="decimal"></label>' +
+      '<label class="f"><span class="lh"><span>Codice Finnhub</span></span><input class="in" data-pf="key" value="' + esc(ST.key) + '" autocomplete="off" autocapitalize="off" spellcheck="false"></label></div></div>';
+    h += '<div id="pf_eq"></div><div id="pf_chart"></div>' +
+      '<div class="pfper">' + ['1S', '1M', '3M', 'YTD', 'MAX'].map(x => '<button data-pa="per:' + x + '" class="' + (x === pfPer ? 'on' : '') + '">' + x + '</button>').join('') + '</div>';
+    h += '<div class="ttl" style="margin:6px 2px -2px;font-size:17px;letter-spacing:0;color:var(--tx);text-transform:none">Posizioni</div><div id="pf_list"></div><div id="pf_msg" class="small"></div>';
+    return h;
+  }
+  const pctTxt = x => fin(x) ? (x > 0.004 ? '+' : x < -0.004 ? '−' : '') + C.fmt(Math.abs(x), 2) + '%' : '';
+  function pfOutputs() {
+    if (!$('pf_eq')) return;
+    const rows = openRows(), closed = ST.closed || [];
+    const cap = N(ST.cap), clSum = closed.reduce((a, c) => a + c.res, 0), opSum = rows.reduce((a, r) => a + (fin(r.pl) ? r.pl : 0), 0);
+    const eq = equityNow();
+    if (fin(eq)) {
+      const n0 = new Date(), d = n0.getFullYear() + '-' + String(n0.getMonth() + 1).padStart(2, '0') + '-' + String(n0.getDate()).padStart(2, '0');
+      ST.eq = ST.eq || [];
+      const last = ST.eq[ST.eq.length - 1];
+      if (last && last.d === d) last.v = eq; else ST.eq.push({ d, v: eq });
+      save();
+    }
+    const tot = fin(eq) ? eq - cap : opSum + clSum;
+    const ip = fin(eq) ? Math.floor(eq) : NaN, cents = fin(eq) ? String(Math.round((eq - Math.floor(eq)) * 100)).padStart(2, '0') : '';
+    $('pf_eq').innerHTML = '<div class="pfbig"><span>' + (fin(ip) ? C.fmt(ip, 0) : '—') + '</span><span class="c">' + cents + '<br>€</span></div>' +
+      '<div class="pfsub">Dall\'inizio <span class="' + colr(tot) + '">' + sgE(tot) + ' · ' + pctTxt(cap > 0 ? tot / cap * 100 : NaN) + '</span></div>';
+    $('pf_chart').innerHTML = eqChart(ST.eq || [], cap);
+    // posizioni: riquadri colorati, toccandoli si apre la scheda del ticker
+    let h = '';
+    if (!rows.length) h += '<div class="small" style="padding:8px 2px">Nessuna posizione. Entrano qui quando tocchi "Ho comprato" nella Double entry.</div>';
+    else h += '<div class="pfgrid">' + rows.map(r => {
+      const c = colr(r.pl), cost = (r.o.q1 + r.o.q2) * r.o.E / r.o.fx, rem = r.st.rem1 + r.st.rem2;
+      const sub = r.closed ? 'chiusa' : !fin(r.pe) ? 'tocca per il prezzo' : sz0(rem) + ' azioni · ' + C.fmt(r.pe, 2) + ' €' + (autoOk(r.o) ? '' : ' (tuo)');
+      return '<button class="pftile ' + (c || 'none') + '" data-pt="' + r.tk.id + '" data-act="tab:de"><b>' + esc(r.name) + '</b><span class="small">' + sub + '</span>' +
+        '<span class="mono v">' + (fin(r.pl) ? sgE(r.pl) : '—') + '</span><span class="mono small p">' + (fin(r.pl) && cost > 0 ? pctTxt(r.pl / cost * 100) : '') + '</span></button>';
+    }).join('') + '</div>';
+    const risk = rows.reduce((a, r) => a + r.atStop, 0);
+    const line = (lab, v, big) => '<div class="rowsb pfline' + (big ? ' big' : '') + '"><span>' + lab + '</span><b class="mono ' + colr(v) + '">' + sgE(v) + ' · ' + pctTxt(cap > 0 ? v / cap * 100 : NaN) + '</b></div>';
+    h += '<div class="pfbottom">' + line('Aperte', opSum) + line('Chiuse (' + closed.length + ')', clSum) +
+      (rows.length ? '<div class="rowsb pfline big"><span><b>STOP</b> <span class="small">(se scattano)</span></span><b class="mono ' + colr(risk) + '">' + sgE(risk) + ' · ' + pctTxt(cap > 0 ? risk / cap * 100 : NaN) + '</b></div>' : '') + '</div>';
+    $('pf_list').innerHTML = h;
+    const tm = ST.pxT ? new Date(ST.pxT).toLocaleString('it-IT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+    if (!$('pf_msg').dataset.err) $('pf_msg').textContent = tm ? 'Prezzi aggiornati il ' + tm + '.' : '';
+  }
+  const sz0 = x => C.fmt(x, 0);
+  function eqChart(all, cap) {
+    const now = new Date(), days = { '1S': 7, '1M': 31, '3M': 92 }[pfPer];
+    let from = '';
+    if (days) { const d0 = new Date(now - days * 864e5); from = d0.toISOString().slice(0, 10); }
+    if (pfPer === 'YTD') from = now.getFullYear() + '-01-01';
+    const pts = all.filter(p => p.d >= from);
+    if (pts.length < 2) return '<div class="small" style="padding:30px 0;text-align:center">Il grafico si disegna dal secondo giorno.</div>';
+    const W = 358, H = 160, vs = pts.map(p => p.v).concat(cap > 0 ? [cap] : []), mn = Math.min(...vs), mx = Math.max(...vs), sp = mx - mn || 1;
+    const x = i => 4 + i / (pts.length - 1) * (W - 8), y = v => 10 + (mx - v) / sp * (H - 20);
+    const line = pts.map((p, i) => (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(p.v).toFixed(1)).join(' ');
+    let segs = '';
+    for (let i = 1; i < pts.length; i++) segs += '<line x1="' + x(i - 1).toFixed(1) + '" y1="' + y(pts[i - 1].v).toFixed(1) + '" x2="' + x(i).toFixed(1) + '" y2="' + y(pts[i].v).toFixed(1) + '" stroke="' + (pts[i].v >= cap ? '#3FB950' : '#F85149') + '" stroke-width="2.2" stroke-linecap="round"/>';
+    const mesi = ['gen', 'feb', 'mar', 'apr', 'mag', 'giu', 'lug', 'ago', 'set', 'ott', 'nov', 'dic'];
+    const lab = d => +d.slice(8, 10) + ' ' + mesi[+d.slice(5, 7) - 1];
+    const yb = cap > 0 ? y(cap) : null;
+    return '<svg viewBox="0 0 ' + W + ' ' + (H + 18) + '" width="100%" role="img" aria-label="Grafico equity">' +
+      '<defs><linearGradient id="pfg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3FB950" stop-opacity=".25"/><stop offset="1" stop-color="#3FB950" stop-opacity="0"/></linearGradient></defs>' +
+      (yb !== null ? '<line x1="0" x2="' + W + '" y1="' + yb + '" y2="' + yb + '" stroke="#30363D" stroke-dasharray="3 4"/><text x="' + W + '" y="' + (yb - 4) + '" fill="#8B949E" font-size="10" text-anchor="end" font-family="-apple-system,system-ui">' + C.fmt(cap, 0) + '</text>' : '') +
+      '<path d="' + line + ' L' + x(pts.length - 1) + ' ' + H + ' L' + x(0) + ' ' + H + ' Z" fill="url(#pfg)"/>' + segs +
+      '<text x="4" y="' + (H + 14) + '" fill="#8B949E" font-size="11" font-family="-apple-system,system-ui">' + lab(pts[0].d) + '</text>' +
+      '<text x="' + (W - 4) + '" y="' + (H + 14) + '" fill="#8B949E" font-size="11" text-anchor="end" font-family="-apple-system,system-ui">' + lab(pts[pts.length - 1].d) + '</text></svg>';
+  }
+  async function refreshPrices() {
+    const msg = $('pf_msg'), key = String(ST.key || '').trim();
+    const syms = [...new Set(openRows().filter(r => !r.closed).map(r => r.o.sym).filter(Boolean))];
+    ST.nf = ST.nf || {};
+    if (msg) { msg.dataset.err = ''; msg.textContent = 'Aggiorno i prezzi…'; }
+    const errs = [];
+    try {
+      const r = await fetch('https://api.frankfurter.app/latest?from=EUR&to=USD');
+      const j = await r.json(); if (j && j.rates && j.rates.USD > 0) ST.eurusd = { v: j.rates.USD, t: Date.now() };
+    } catch (e) { errs.push('cambio euro/dollaro non disponibile'); }
+    if (syms.length && !key) errs.push('manca il codice Finnhub: tocca la rotella');
+    if (key) for (const sy of syms) {
+      try {
+        const r = await fetch('https://finnhub.io/api/v1/quote?symbol=' + encodeURIComponent(sy) + '&token=' + encodeURIComponent(key));
+        if (r.status === 401 || r.status === 403) { errs.push('codice Finnhub non valido'); break; }
+        const j = await r.json();
+        // non trovato (es. titoli italiani): niente errore, il prezzo si scrive a mano nella scheda
+        if (j && j.c > 0) { ST.px[sy] = { p: j.c, t: Date.now() }; delete ST.nf[sy]; } else ST.nf[sy] = true;
+      } catch (e) { errs.push(sy + ': nessuna risposta'); }
+    }
+    ST.pxT = Date.now(); save();
+    pfOutputs();
+    if (msg && errs.length) { msg.dataset.err = '1'; msg.innerHTML = '<span class="redc">⚠︎ ' + esc(errs.join(' · ')) + '</span>'; }
+  }
+  async function fxToday() {
+    try {
+      const r = await fetch('https://api.frankfurter.app/latest?from=EUR&to=USD'), j = await r.json();
+      if (j && j.rates && j.rates.USD > 0) { ST.eurusd = { v: j.rates.USD, t: Date.now() }; ST.list.forEach(t => { t.fx = C.toField(j.rates.USD, 4); }); save(); rerender(); }
+    } catch (e) { const el = $('de_err'); if (el) el.innerHTML = '<div>⚠︎ Cambio di oggi non disponibile: scrivilo a mano.</div>'; }
+  }
+  document.addEventListener('click', ev => {
+    const t = ev.target.closest('[data-pt]');
+    if (t) { const tk = ST.list.find(x => x.id === t.dataset.pt); if (tk) { D = tk; ST.active = tk.id; save(); } return; }   // poi l'app apre la Double entry
+    const b = ev.target.closest('[data-pa]'); if (!b) return;
+    const a = b.dataset.pa.split(':'), v = $('view');
+    if (a[0] === 'refresh') refreshPrices();
+    else if (a[0] === 'set') { pfSet = !pfSet; if (v) { v.innerHTML = pfView(); pfOutputs(); } }
+    else if (a[0] === 'per') { pfPer = a[1]; if (v) { v.innerHTML = pfView(); pfOutputs(); } }
+  });
+  document.addEventListener('change', ev => {
+    const pm = ev.target.dataset && ev.target.dataset.pm;
+    if (pm) { const [id, i] = pm.split(':'), t = ST.list.find(x => x.id === id); if (t && t.open[+i]) { t.open[+i].pxMan = ev.target.value.trim(); save(); pfOutputs(); } return; }
+    const k = ev.target.dataset && ev.target.dataset.pf; if (!k) return;
+    ST[k] = ev.target.value.trim(); save(); pfOutputs();
+    if (k === 'key' && ST.key) refreshPrices();
+  });
+
+  const DE = { view, outputs, core, pfView, pfOutputs, refreshPrices, equityNow };
   g.DoubleEntry = DE;
 })(typeof self !== 'undefined' ? self : this);
