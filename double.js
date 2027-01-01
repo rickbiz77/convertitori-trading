@@ -350,7 +350,7 @@
       (D.etf ? '<div class="g2">' +
         field('Ticker USA', 'ptk', D.ptk, { ph: D.name || 'es. SPY', mode: 'text' }) + field('Leva ETF', 'lev', D.lev, { ph: '1' }) +
         field('Prezzo USA ora ($)', 'px', D.px) + field('Prezzo europeo ora (€)', 'en', D.en) + '</div>' +
-        '<button class="btn2" style="width:100%" data-da="pxnow">Prezzo USA da Finnhub</button>' +
+        '<button class="btn2" style="width:100%" data-da="pxnow">Prezzo USA da Finnhub</button><div class="small" id="de_pxmsg"></div>' +
         '<div class="small" id="de_ratio"></div>' +
         '<div class="rowsb"><span class="small">Ingresso in</span>' + seg('cE', D.cE, [['$', '$'], ['€', '€']]).replace('minmax(0,1fr)', '52px') + '</div>' +
         '<div class="rowsb"><span class="small">Stop (S1 e S2) in</span>' + seg('cL', D.cL, [['$', '$'], ['€', '€']]).replace('minmax(0,1fr)', '52px') + '</div>' +
@@ -800,7 +800,7 @@
         const ev = evaluate(), e = ev.res && ev.res.entries.find(x => x.idx === i);
         if (!e || e.err) return;
         D.open[i] = { t: now, E: e.E, S1: e.S1, S2: e.noOp2 ? NaN : e.S2, tps: e.tps.slice(), n: e.n, q1: e.size1, q2: e.noOp2 ? 0 : e.size2, fx: ev.fx, s: ev.s, ev: [],
-          sym: (D.etf ? D.ptk || D.name || '' : D.name || '').trim().toUpperCase(), etf: D.etf && N(D.px, 'dec') > 0 && N(D.en, 'dec') > 0 ? { px0: N(D.px, 'dec'), en0: N(D.en, 'dec'), lev: levOf() } : null };
+          sym: (D.etf ? D.ptk || D.name || '' : D.name || '').replace(/\s+/g, '').replace(/^[A-Z]+:/i, '').toUpperCase(), etf: D.etf && N(D.px, 'dec') > 0 && N(D.en, 'dec') > 0 ? { px0: N(D.px, 'dec'), en0: N(D.en, 'dec'), lev: levOf() } : null };
       } else if (!o) return;
       else if (a[1] === 'tp') o.ev.push({ t: now, type: 'tp' });
       else if (a[1] === 'be') { const v = beStop(o, posState(o), +a[3], dec); if (fin(v)) o.ev.push({ t: now, type: 'stop', op: +a[3], v }); }
@@ -953,8 +953,8 @@
       '<text x="' + (W - 4) + '" y="' + (H + 14) + '" fill="#8B949E" font-size="11" text-anchor="end" font-family="-apple-system,system-ui">' + lab(pts[pts.length - 1].d) + '</text></svg>';
   }
   async function refreshPrices() {
-    const msg = $('pf_msg'), key = String(ST.key || '').trim();
-    const syms = [...new Set(openRows().filter(r => !r.closed).map(r => r.o.sym).filter(Boolean))];
+    const msg = $('pf_msg'), key = String(ST.key || '').replace(/\s+/g, '');
+    const syms = [...new Set(openRows().filter(r => !r.closed).map(r => String(r.o.sym || '').replace(/\s+/g, '').replace(/^[A-Z]+:/i, '').toUpperCase()).filter(Boolean))];
     ST.nf = ST.nf || {};
     if (msg) { msg.dataset.err = ''; msg.textContent = 'Aggiorno i prezzi…'; }
     const errs = [];
@@ -977,13 +977,17 @@
     if (msg && errs.length) { msg.dataset.err = '1'; msg.innerHTML = '<span class="redc">⚠︎ ' + esc(errs.join(' · ')) + '</span>'; }
   }
   async function fetchUsd() {
-    const key = String(ST.key || '').trim(), sym = String(D && (D.ptk || D.name) || '').trim().toUpperCase(), el = $('de_err');
-    if (!key) { if (el) el.innerHTML = '<div>⚠︎ Manca il codice Finnhub: mettilo nella rotella del Portafoglio.</div>'; return; }
+    const key = String(ST.key || '').replace(/\s+/g, ''), sym = String(D && (D.ptk || D.name) || '').replace(/\s+/g, '').replace(/^[A-Z]+:/i, '').toUpperCase(), el = $('de_pxmsg');
+    const say = (t, red) => { if (el) el.innerHTML = '<span class="' + (red ? 'redc' : '') + '">' + t + '</span>'; };
+    if (!key) { say('Manca il codice Finnhub: mettilo nella rotella del Portafoglio.', 1); return; }
+    if (!sym) { say('Scrivi il ticker USA.', 1); return; }
+    say('Cerco ' + esc(sym) + ' su Finnhub…');
     try {
       const r = await fetch('https://finnhub.io/api/v1/quote?symbol=' + encodeURIComponent(sym) + '&token=' + encodeURIComponent(key)), j = await r.json();
-      if (j && j.c > 0) { D.px = C.toField(j.c, 2); ST.px[sym] = { p: j.c, t: Date.now() }; save(); rerender(); }
-      else if (el) el.innerHTML = '<div>⚠︎ ' + esc(sym) + ' non trovato su Finnhub: scrivi il prezzo USA a mano.</div>';
-    } catch (e) { if (el) el.innerHTML = '<div>⚠︎ Finnhub non risponde: scrivi il prezzo USA a mano.</div>'; }
+      if (j && j.c > 0) { D.px = C.toField(j.c, 2); ST.px[sym] = { p: j.c, t: Date.now() }; save(); rerender(); const e2 = $('de_pxmsg'); if (e2) e2.innerHTML = '<span class="okc">' + esc(sym) + ' preso da Finnhub: ' + C.fmt(j.c, 2) + ' $</span>'; }
+      else if (j && j.error) say('Finnhub dice: ' + esc(j.error) + ' (controlla il codice nella rotella del Portafoglio).', 1);
+      else say(esc(sym) + ' non trovato su Finnhub: scrivi il prezzo USA a mano.', 1);
+    } catch (e) { say('Finnhub non risponde: scrivi il prezzo USA a mano.', 1); }
   }
   async function fxToday() {
     try {
@@ -1004,7 +1008,7 @@
     const pm = ev.target.dataset && ev.target.dataset.pm;
     if (pm) { const [id, i] = pm.split(':'), t = ST.list.find(x => x.id === id); if (t && t.open[+i]) { t.open[+i].pxMan = ev.target.value.trim(); save(); pfOutputs(); } return; }
     const k = ev.target.dataset && ev.target.dataset.pf; if (!k) return;
-    ST[k] = ev.target.value.trim(); save(); pfOutputs();
+    ST[k] = k === 'key' ? ev.target.value.replace(/\s+/g, '') : ev.target.value.trim(); if (k === 'key') ev.target.value = ST.key; save(); pfOutputs();
     if (k === 'key' && ST.key) refreshPrices();
   });
 
