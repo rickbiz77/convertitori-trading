@@ -136,7 +136,7 @@
 
   const defaults = () => ({
     id: '', name: '',
-    dir: 'long', tot: '', acc: 'EUR', ins: 'EUR', fx: '', usd: false, wPrev: '50', commC: '0,99', commF: '250', bePct: '3',
+    dir: 'long', tot: '', acc: 'EUR', ins: 'EUR', fx: '', usd: false, eEur: false, cE: '$', cL: '$', cT: '$', wPrev: '50', commC: '0,99', commF: '250', bePct: '3',
     nE: 1, quota: 'eq', q: ['', '', ''], E: ['', '', ''],
     own: [false, false, false], oS1: ['', '', ''], oTP: [['', '', '', '', ''], ['', '', '', '', ''], ['', '', '', '', '']],
     S1: '', nTP: 3, TP: ['', '', '', '', ''],
@@ -156,7 +156,8 @@
     } catch (e) { /* niente */ }
   }
   ST = Object.assign({ cap: '10000', key: '', closed: [], eq: [], px: {}, eurusd: null }, ST);
-  ST.list = ST.list.map(t => { const x = Object.assign(defaults(), t); if (t.usd === undefined && x.acc !== x.ins) x.usd = true; x.acc = 'EUR'; if (String(x.s2l || '').trim() && !String(x.s2lE[0] || '').trim()) { x.s2lE[0] = x.s2l; x.s2l = ''; } return x; });
+  ST.list = ST.list.map(t => { const x = Object.assign(defaults(), t); if (t.usd === undefined && x.acc !== x.ins) x.usd = true; x.acc = 'EUR';
+    if (x.usd && !x.etf) { x.etf = true; x.cE = x.eEur ? '€' : '$'; x.cL = '$'; x.cT = '$'; if (!x.ptk) x.ptk = x.name; } x.usd = false; if (String(x.s2l || '').trim() && !String(x.s2lE[0] || '').trim()) { x.s2lE[0] = x.s2l; x.s2l = ''; } return x; });
   let D = ST.list.find(t => t.id === ST.active) || ST.list[0] || null;
   const save = () => { try { localStorage.setItem(KEY2, JSON.stringify(ST)); } catch (e) { /* pieno */ } };
 
@@ -203,7 +204,7 @@
     return { sh: q.map(x => x / 100) };
   }
   function fxOf() {
-    if (!D.usd || D.etf) return 1;
+    return 1;
     const v = N(D.fx, 'dec');
     return v > 0 ? v : NaN;
   }
@@ -240,7 +241,6 @@
     const one = N(D.tot) * 0.01;
     if (!(one > 0)) { errs.push('Scrivi la Cifra tot rischio.'); bad.add('tot'); }
     const fx = fxOf();
-    if (!(fx > 0)) { errs.push('Scrivi il cambio euro/dollaro.'); bad.add('fx'); }
     const lvlTyped = i => D.w !== 'solo' && String(D.s2lE[i] || '').trim() !== '';
     const useLvl = D.w === 'free' && lvlTyped(0);
     let p1 = useLvl ? NaN : p1Of();
@@ -256,19 +256,22 @@
       if (!fin(e.S1)) { errs.push(lab + 'manca S1.'); bad.add(D.own[i] ? 'oS1.' + i : 'S1'); }
       e.tps.forEach((t, k) => { if (!fin(t)) { errs.push(lab + 'manca TP' + (k + 1) + '.'); bad.add(D.own[i] && String(D.oTP[i][k]).trim() ? 'oTP.' + i + '.' + k : 'TP.' + k); } });
     });
-    let entries = raw, etfInfo = null;
+    let entries = raw, etfInfo = null, conv = null;
     if (D.etf) {
-      const px = N(D.px, 'dec'), en = N(D.en, 'dec');
-      if (!(px > 0)) { errs.push('Scrivi il prezzo del proxy adesso.'); bad.add('px'); }
-      if (!(en > 0)) { errs.push('Scrivi il prezzo dell\'ETF adesso.'); bad.add('en'); }
-      const L = levOf();
-      etfInfo = { L, sProxy: s };
+      // livelli da un grafico USA: si calcola tutto in euro, sul titolo europeo
+      const px = N(D.px, 'dec'), en = N(D.en, 'dec'), fxv = N(D.fx, 'dec'), L = levOf();
+      etfInfo = { L, sProxy: s, mode: null, missing: !(px > 0) ? 'USA' : 'europeo' };
       if (L < 0) s = -s;   // ETF inverso: sull'ETF la direzione si gira
-      if (px > 0 && en > 0) entries = raw.map(e => ({ E: toEtf(e.E), S1: toEtf(e.S1), tps: e.tps.map(toEtf), idx: e.idx }));
-    } else if (D.usd && fx > 0) {
-      // livelli dal grafico in dollari: si calcola tutto in euro, sui prezzi della borsa europea
-      const ce = v => v / fx;
-      entries = raw.map(e => ({ E: ce(e.E), S1: ce(e.S1), tps: e.tps.map(ce), idx: e.idx }));
+      let toE = null, toUsd = null;
+      if (px > 0 && en > 0) { toE = toEtf; toUsd = toProxy; etfInfo.mode = 'ratio'; }
+      else if (fxv > 0 && L === 1) { toE = v => v / fxv; toUsd = v => v * fxv; etfInfo.mode = 'fx'; etfInfo.fx = fxv; }
+      const need = D.cE !== '€' || D.cL !== '€' || D.cT !== '€' || D.w !== 'solo' && D.s2lE.some(x => String(x || '').trim());
+      if (!toE && need) { errs.push('Per convertire i dollari scrivi il prezzo USA e quello europeo di adesso, oppure il cambio nella rotella.'); bad.add(px > 0 ? 'en' : 'px'); }
+      else {
+        const cE = v => D.cE === '€' ? v : toE(v), cL = v => D.cL === '€' ? v : toE(v), cT = v => D.cT === '€' ? v : toE(v);
+        entries = raw.map(e => ({ E: cE(e.E), S1: cL(e.S1), tps: e.tps.map(cT), idx: e.idx }));
+        conv = { cL, toUsd };
+      }
     }
     if (errs.length) return { errs, bad };
     // ordine dei livelli (sui prezzi su cui si calcola)
@@ -289,7 +292,7 @@
     entries = entries.map(e => {
       const i = e.idx;
       if (!lvlTyped(i)) return e;
-      const raw2 = N(D.s2lE[i], 'dec'), L2 = D.etf ? toEtf(raw2) : D.usd ? raw2 / fx : raw2;
+      const raw2 = N(D.s2lE[i], 'dec'), L2 = D.etf && conv ? conv.cL(raw2) : raw2;
       const d1 = s * (e.E - e.S1), d2 = s * (e.E - L2), lab = D.nE > 1 ? ' dell\'ingresso ' + (i + 1) : '';
       if (!fin(raw2) || !(d2 > 0)) { errs.push('Stop S2' + lab + ' deve stare ' + sotto + ' l\'ingresso.'); bad.add('s2lE.' + i); return e; }
       if (!(d2 < d1)) { errs.push('Stop S2' + lab + ' deve stare tra l\'ingresso e S1.'); bad.add('s2lE.' + i); return e; }
@@ -316,12 +319,12 @@
     res.entries.forEach((r, j) => { r.idx = entries[j].idx; });
     const used = shares.reduce((a, b) => a + b, 0);
     const missing = Array.from({ length: D.nE }, (_, i) => i).filter(i => !entries.some(e => e.idx === i));
-    return { errs, bad, res, s, fx: 1, usdFx: D.usd && !D.etf ? fx : null, one, p1, sh: shq.sh, etfInfo, raw, used, missing, lvl, spec };
+    return { errs, bad, res, s, fx: 1, toUsd: D.etf && conv && conv.toUsd ? conv.toUsd : null, one, p1, sh: shq.sh, etfInfo, raw, used, missing, lvl, spec };
   }
 
   /* ---- vista ---- */
   function view() {
-    const n = D ? D.nE : 1, cur = D && D.usd && !D.etf ? ' ($)' : '';
+    const n = D ? D.nE : 1, cur = D && D.etf ? (D.cL === '€' ? ' (€)' : ' ($)') : '', curT = D && D.etf ? (D.cT === '€' ? ' (€)' : ' ($)') : '', curE = D && D.etf ? (D.cE === '€' ? ' (€)' : ' ($)') : '';
     let h = '<div class="top"><h1>Double entry</h1>' + (D ? '<div style="display:flex;gap:8px">' +
       '<button class="ib" data-da="tk:ren" aria-label="Rinomina ticker"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg></button>' +
       '<button class="ib" data-da="tk:del" aria-label="Elimina ticker"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg></button>' +
@@ -342,23 +345,27 @@
     h += '<div class="card"><div class="rowsb"><div class="ttl">Rischio</div>' +
       seg('dir', D.dir, [['long', 'Long'], ['short', 'Short']], { long: 'long', short: 'short' }).replace('minmax(0,1fr)', 'auto') + '</div>' +
       '<div class="kp" id="de_kp"></div><div id="de_kpe" class="small"></div>' +
-      (!D.etf ? '<div style="border-top:1px solid var(--line);margin-top:4px;padding-top:10px" class="rowsb"><div class="ttl" style="margin:0">Prezzi in dollari?</div>' +
-      check('usd', D.usd, 'Prezzi in dollari') + '</div>' +
-      (D.usd ? '<div class="small">' + (N(D.fx, 'dec') > 0 ? 'cambio ' + esc(D.fx) + '' : '<span class="redc">manca il cambio: tocca la rotella in alto</span>') + '</div>' : '') : '') +
-      '<div style="border-top:1px solid var(--line);margin-top:4px;padding-top:10px" class="rowsb"><div class="ttl" style="margin:0">Livelli sul proxy?</div>' +
-      check('etf', D.etf, 'Livelli sul proxy') + '</div>' +
-      (D.etf ? '<div class="small">I livelli sono sul grafico del proxy USA: l\'app li converte nei prezzi dell\'ETF che compri e calcola lì.</div><div class="g2">' +
-        field('Ticker proxy', 'ptk', D.ptk, { ph: 'es. SPY', mode: 'text' }) + field('Proxy ora (USD)', 'px', D.px) + field('ETF ora (EUR)', 'en', D.en) + field('Leva ETF', 'lev', D.lev, { ph: '1' }) + '</div>' +
+      '<div style="border-top:1px solid var(--line);margin-top:4px;padding-top:10px" class="rowsb"><div class="ttl" style="margin:0">Livelli da un grafico USA?</div>' +
+      check('etf', D.etf, 'Livelli da un grafico USA') + '</div>' +
+      (D.etf ? '<div class="g2">' +
+        field('Ticker USA', 'ptk', D.ptk, { ph: D.name || 'es. SPY', mode: 'text' }) + field('Leva ETF', 'lev', D.lev, { ph: '1' }) +
+        field('Prezzo USA ora ($)', 'px', D.px) + field('Prezzo europeo ora (€)', 'en', D.en) + '</div>' +
+        '<button class="btn2" style="width:100%" data-da="pxnow">Prezzo USA da Finnhub</button>' +
         '<div class="small" id="de_ratio"></div>' +
-        '<div class="small">Leva: 1 normale, −1 inverso, 2 o 3 a leva, −2 o −3 inverso a leva.</div>' : '') +
+        '<div class="rowsb"><span class="small">Ingresso in</span>' + seg('cE', D.cE, [['$', '$'], ['€', '€']]).replace('minmax(0,1fr)', '52px') + '</div>' +
+        '<div class="rowsb"><span class="small">Stop (S1 e S2) in</span>' + seg('cL', D.cL, [['$', '$'], ['€', '€']]).replace('minmax(0,1fr)', '52px') + '</div>' +
+        '<div class="rowsb"><span class="small">TP in</span>' + seg('cT', D.cT, [['$', '$'], ['€', '€']]).replace('minmax(0,1fr)', '52px') + '</div>' +
+        '' : '') +
       '</div>';
     // ingressi
-    h += '<div class="card"><div class="ttl">Ingressi previsti</div>' + seg('nE', n, [[1, '1'], [2, '2'], [3, '3']]) +
+    h += '<div class="card"><div class="rowsb"><div class="ttl">Ingressi previsti</div>' +
+      '</div>' +
+      seg('nE', n, [[1, '1'], [2, '2'], [3, '3']]) +
       (n > 1 ? '<div class="small">Scrivi solo gli ingressi che hai. Gli altri li aggiungi quando arrivano.</div>' : '');
     if (n > 1) h += '<div class="small" style="margin-bottom:-4px">Quota di rischio per ingresso</div>' + seg('quota', D.quota, [['eq', 'Uguale'], ['cus', 'Personalizzata']]);
     for (let i = 0; i < n; i++) {
       const cus = n > 1 && D.quota === 'cus';
-      h += '<div class="' + (cus ? 'g2' : '') + '">' + field((n > 1 ? 'Ingresso ' + (i + 1) + (i ? ' (quando arriva)' : '') : 'Prezzo di ingresso') + cur, 'E.' + i, D.E[i]) +
+      h += '<div class="' + (cus ? 'g2' : '') + '">' + field((n > 1 ? 'Ingresso ' + (i + 1) + (i ? ' (quando arriva)' : '') : 'Prezzo di ingresso') + curE, 'E.' + i, D.E[i]) +
         (cus ? field('Quota %', 'q.' + i, D.q[i], { ph: C.fmt(100 / n, 2) }) : '') + '</div>';
       if (n > 1) {
         h += '<button class="lnk" data-da="own:' + i + '">' + (D.own[i] ? '▾ S1 e TP propri dell\'ingresso ' + (i + 1) : '▸ S1 e TP diversi per l\'ingresso ' + (i + 1)) + '</button>';
@@ -376,7 +383,7 @@
       (D.w !== 'solo' ? (n > 1 ? '<div class="g3">' : '') + Array.from({ length: n }, (_, i) => field((n > 1 ? 'Stop S2 ingr. ' + (i + 1) : 'Stop S2') + cur, 's2lE.' + i, D.s2lE[i], { ph: 'lo calcola l\'app' })).join('') + (n > 1 ? '</div>' : '') : '') +
       '<div class="small" style="margin-bottom:-4px">Numero di TP</div>' + seg('nTP', D.nTP, [[1, '1'], [2, '2'], [3, '3'], [4, '4'], [5, '5']]) +
       '<div class="g3">';
-    for (let k = 0; k < D.nTP; k++) h += field('TP' + (k + 1) + cur, 'TP.' + k, D.TP[k]);
+    for (let k = 0; k < D.nTP; k++) h += field('TP' + (k + 1) + curT, 'TP.' + k, D.TP[k]);
     h += '</div>' + (D.nTP > 1 ? '<button class="btn2" data-da="eqtp" style="width:100%">TP equidistanti</button><div class="small">Li calcola dall\'ingresso 1 e dall\'ultimo TP.</div>' : '') +
       '</div>';
     // operazioni
@@ -518,7 +525,7 @@
     const pr = x => fin(x) ? C.fmt(x, dec) : '—';
     const sz = x => fin(x) ? C.fmt(x, 0) : '—';
     const rr = x => fin(x) ? C.fmt(x, 2) : '—';
-    if ($('de_ratio')) { const px = N(D.px, 'dec'), en = N(D.en, 'dec'); $('de_ratio').textContent = px > 0 && en > 0 ? 'Rapporto: 1 punto del proxy = ' + C.fmt(en / px, 4) + ' € sull\'ETF (con leva 1).' : ''; }
+    if ($('de_ratio')) { const px = N(D.px, 'dec'), en = N(D.en, 'dec'); $('de_ratio').textContent = px > 0 && en > 0 ? 'Rapporto: 1 $ sul titolo USA = ' + C.fmt(en / px, 4) + ' € sul titolo europeo.' : ''; }
     const ev = evaluate();
     const useLvl = D.w === 'free' && String(D.s2lE[0] || '').trim() !== '';
     const pin = document.querySelector('[data-dk="p1"]');
@@ -571,6 +578,7 @@
     });
     if (ev.used > 1 + 1e-9) warn.push('Con gli ingressi scritti rischi ' + money(ev.one * ev.used) + ', oltre l\'1% (' + money(ev.one) + ').');
     if (R.tot && toAcc(R.tot.cap) > N(D.tot)) warn.push('Capitale investito (' + money(toAcc(R.tot.cap)) + ') maggiore della Cifra tot rischio.');
+    if (D.etf && ev.etfInfo.mode === 'fx') warn.push('Conversione con il cambio ' + C.fmt(ev.etfInfo.fx, 4) + ': manca il prezzo ' + ev.etfInfo.missing + ' di adesso.');
     if (D.etf && ev.etfInfo.L !== 1) warn.push('ETF ' + (ev.etfInfo.L < 0 ? 'inverso' : 'a leva') + ': i livelli convertiti sono approssimati.');
     if (D.etf && ev.etfInfo.L < 0) warn.push('ETF inverso: sull\'ETF la direzione è ' + (s > 0 ? 'long (lo compri)' : 'short') + '.');
     $('de_err').innerHTML = warn.map(x => '<div>⚠︎ ' + esc(x) + '</div>').join('');
@@ -589,7 +597,7 @@
     if (!multi) {
       const e = ok[0].e;
       h += '<div class="kp"><div class="k">RR1<b>' + rr(e.RR1) + '</b></div><div class="k">RR2<b>' + rr(e.RR2) + '</b></div><div class="k">S2<b>' + pr(e.S2) + '</b></div></div>';
-      if (D.etf && !e.noOp2) h += '<div class="small">S2 sul proxy: ' + pr(toProxy(e.S2)) + '</div>';
+      if (D.etf && !e.noOp2 && ev.toUsd) h += '<div class="small">S2 sul grafico USA: ' + pr(ev.toUsd(e.S2)) + ' $</div>';
     } else {
       h += '<div class="tbl"><div class="tr h" style="grid-template-columns:1fr 1fr 1fr 1.4fr 1fr"><span>Ingr.</span><span>RR1</span><span>RR2</span><span>S2</span><span class="r">RR tot</span></div>' +
         ok.map(x => '<div class="tr" style="grid-template-columns:1fr 1fr 1fr 1.4fr 1fr"><span>' + (x.i + 1) + '</span><span>' + rr(x.e.RR1) + '</span><span>' + rr(x.e.RR2) + '</span><span>' + s2txt(x.e) + '</span><span class="r">' + rr(x.e.RRtot) + '</span></div>').join('') + '</div>';
@@ -599,13 +607,13 @@
     const pw = ok.map(x => x.e).filter(e => !e.noOp2);
     if (pw.length) {
       const w1 = R.tot.risk ? ok.reduce((a, x) => a + x.e.risk1, 0) / R.tot.risk : NaN;
-      h += '<div class="small">Pesi veri Op1/Op2: ' + C.fmt(w1 * 100, 1) + ' / ' + C.fmt(100 - w1 * 100, 1) + (D.etf ? ' · prezzi in ' + D.ins + ' sull\'ETF' : '') + '</div>';
+      h += '<div class="small">Pesi veri Op1/Op2: ' + C.fmt(w1 * 100, 1) + ' / ' + C.fmt(100 - w1 * 100, 1) + (D.etf ? ' · prezzi in € sul titolo europeo' : '') + '</div>';
     }
     h += '</div>';
 
     // cifre da inserire: prezzi in euro, per la borsa europea
     const prEu = v => pr(v) + ' €';
-    const prE = v => pr(v) + ' €' + (ev.usdFx ? ' <span class="small">(' + pr(v * ev.usdFx) + ' $)</span>' : '');
+    const prE = v => pr(v) + ' €' + (ev.toUsd ? ' <span class="small">(' + pr(ev.toUsd(v)) + ' $)</span>' : '');
     const act = s > 0 ? 'Compra' : 'Vendi';
     const openBtn = i => (D.open || [])[i] ? '<div class="small" style="color:var(--acc)">✓ Aperta: la segui in "Posizione aperta" in alto.</div>'
       : '<button class="btn" style="width:100%;margin-top:8px" data-da="po:open:' + i + '">Ho comprato' + (multi ? ' l\'ingresso ' + (i + 1) : '') + '</button>';
@@ -792,7 +800,7 @@
         const ev = evaluate(), e = ev.res && ev.res.entries.find(x => x.idx === i);
         if (!e || e.err) return;
         D.open[i] = { t: now, E: e.E, S1: e.S1, S2: e.noOp2 ? NaN : e.S2, tps: e.tps.slice(), n: e.n, q1: e.size1, q2: e.noOp2 ? 0 : e.size2, fx: ev.fx, s: ev.s, ev: [],
-          sym: (D.etf ? D.ptk || '' : D.name || '').trim().toUpperCase(), etf: D.etf ? { px0: N(D.px, 'dec'), en0: N(D.en, 'dec'), lev: levOf() } : null };
+          sym: (D.etf ? D.ptk || D.name || '' : D.name || '').trim().toUpperCase(), etf: D.etf && N(D.px, 'dec') > 0 && N(D.en, 'dec') > 0 ? { px0: N(D.px, 'dec'), en0: N(D.en, 'dec'), lev: levOf() } : null };
       } else if (!o) return;
       else if (a[1] === 'tp') o.ev.push({ t: now, type: 'tp' });
       else if (a[1] === 'be') { const v = beStop(o, posState(o), +a[3], dec); if (fin(v)) o.ev.push({ t: now, type: 'stop', op: +a[3], v }); }
@@ -821,7 +829,10 @@
       case 'fxnow': fxToday(); return;
       case 'totauto': ST.list.forEach(t => { t.totAuto = true; }); break;
       case 'deset': deSet = !deSet; break;
-      case 'usd': D.usd = !D.usd; D.ins = D.usd ? 'USD' : 'EUR'; break;
+      case 'cE': D.cE = a[1]; break;
+      case 'cL': D.cL = a[1]; break;
+      case 'cT': D.cT = a[1]; break;
+      case 'pxnow': fetchUsd(); return;
       case 'mode': if (a[1] === 'solo') { if (D.w !== 'solo') D.wPrev = D.w; D.w = 'solo'; } else D.w = D.wPrev && D.wPrev !== 'solo' ? D.wPrev : '50'; break;
       case 'eqtp': {
         const E = N(D.E[0], 'dec'), last = N(D.TP[D.nTP - 1], 'dec'), dec = decOf(), f = Math.pow(10, dec);
@@ -964,6 +975,15 @@
     ST.pxT = Date.now(); save();
     pfOutputs();
     if (msg && errs.length) { msg.dataset.err = '1'; msg.innerHTML = '<span class="redc">⚠︎ ' + esc(errs.join(' · ')) + '</span>'; }
+  }
+  async function fetchUsd() {
+    const key = String(ST.key || '').trim(), sym = String(D && (D.ptk || D.name) || '').trim().toUpperCase(), el = $('de_err');
+    if (!key) { if (el) el.innerHTML = '<div>⚠︎ Manca il codice Finnhub: mettilo nella rotella del Portafoglio.</div>'; return; }
+    try {
+      const r = await fetch('https://finnhub.io/api/v1/quote?symbol=' + encodeURIComponent(sym) + '&token=' + encodeURIComponent(key)), j = await r.json();
+      if (j && j.c > 0) { D.px = C.toField(j.c, 2); ST.px[sym] = { p: j.c, t: Date.now() }; save(); rerender(); }
+      else if (el) el.innerHTML = '<div>⚠︎ ' + esc(sym) + ' non trovato su Finnhub: scrivi il prezzo USA a mano.</div>';
+    } catch (e) { if (el) el.innerHTML = '<div>⚠︎ Finnhub non risponde: scrivi il prezzo USA a mano.</div>'; }
   }
   async function fxToday() {
     try {
