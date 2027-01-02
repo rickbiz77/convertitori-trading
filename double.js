@@ -426,7 +426,9 @@
     o.ev.forEach(x => {
       if (x.type === 'tp') {
         const k = st.tp, last = k === o.n - 1;
-        const sell1 = last ? st.rem1 : Math.min(st.rem1, qk(o.q1, o.n, k)), sell2 = k === 0 ? st.rem2 : 0, q = sell1 + sell2;
+        let sell1 = last ? st.rem1 : Math.min(st.rem1, qk(o.q1, o.n, k)), sell2 = st.rem2;
+        if (fin(x.q)) { sell2 = Math.min(x.q, st.rem2); sell1 = Math.min(x.q - sell2, st.rem1); }
+        const q = sell1 + sell2;
         const g = q * o.s * (o.tps[k] - o.E), c = q > 0 ? commOf(o, q * o.tps[k]) : 0;
         st.real += g - c; st.rem1 -= sell1; st.rem2 -= sell2; st.tp++;
         st.log.push({ t: x.t, txt: 'TP' + (k + 1) + ' preso: venduti ' + q + ' a %T' + k + ' · G' + g + ' · comm. C' + c });
@@ -445,7 +447,7 @@
     let all = st.real, r1 = st.rem1, r2 = st.rem2;
     const sells = [];
     for (let k = st.tp; k < o.n; k++) {
-      const s1 = k === o.n - 1 ? r1 : Math.min(r1, qk(o.q1, o.n, k)), s2 = k === 0 ? r2 : 0, q = s1 + s2;
+      const s1 = k === o.n - 1 ? r1 : Math.min(r1, qk(o.q1, o.n, k)), s2 = r2, q = s1 + s2;
       sells.push({ k, sell: q });
       all += q * o.s * (o.tps[k] - o.E) - (q > 0 ? commOf(o, q * o.tps[k]) : 0); r1 -= s1; r2 -= s2;
     }
@@ -454,7 +456,7 @@
     st.back = [];
     let real = st.real; r1 = st.rem1; r2 = st.rem2;
     for (let k = st.tp; k < o.n - 1; k++) {
-      const s1 = Math.min(r1, qk(o.q1, o.n, k)), s2 = k === 0 ? r2 : 0, q = s1 + s2;
+      const s1 = Math.min(r1, qk(o.q1, o.n, k)), s2 = r2, q = s1 + s2;
       real += q * o.s * (o.tps[k] - o.E) - (q > 0 ? commOf(o, q * o.tps[k]) : 0); r1 -= s1; r2 -= s2;
       st.back.push({ k, v: real + exitAt(r1, st.stop1) + exitAt(r2, st.stop2) });
     }
@@ -487,8 +489,10 @@
     const orig = op === 1 ? o.S1 : o.S2;   // mai più largo dello stop di partenza
     return fin(orig) && o.s * (z - orig) < 0 ? orig : z;
   }
-  function posView(i, o, money, pr, sz) {
+  function posView(i, o, money, pr0, sz) {
     const st = posState(o), dec = decOf(), toAcc = x => x / o.fx;
+    const uk = fin(o.uk) ? o.uk : o.etf && o.etf.lev === 1 && o.etf.en0 > 0 ? o.etf.px0 / o.etf.en0 : NaN;
+    const pr = v => pr0(v) + (fin(uk) ? ' <span class="small">(' + pr0(v * uk) + ' $)</span>' : '');
     const cl = x => x >= 0 ? 'okc' : 'redc', sg = x => (x > 0.004 ? '+' : x < -0.004 ? '−' : '') + money(Math.abs(toAcc(x)));
     const day = t => new Date(t).toLocaleDateString('it-IT', { day: '2-digit', month: '2-digit' });
     let h = '<div class="card" style="border-color:var(--acc)"><div class="rowsb"><div class="ttl">Posizione aperta' + (D.nE > 1 ? ' · ingresso ' + (i + 1) : '') + '</div>' +
@@ -505,14 +509,21 @@
       const be = beStop(o, st, op, dec), z = zeroStop(o, st, op, dec);
       const btn = (act, lab, v) => '<button class="bebtn" data-da="po:' + act + ':' + i + ':' + op + '"><b>' + lab + '</b><span class="mono">' + pr(v) + '</span><span class="small">se scatta: <span class="' + cl(resultIf(o, st, op, v)) + '">' + sg(resultIf(o, st, op, v)) + '</span></span></button>';
       h += '<div class="deo"><div class="rowsb"><b>' + name + ' · ' + sz(rem) + ' azioni</b><button class="btn2" style="height:30px" data-da="po:sl:' + i + ':' + op + '">Stop preso</button></div>' +
-        '<label class="f"><span class="lh"><span>Stop attuale</span></span><input class="in" data-pk="' + i + ':' + op + '" value="' + esc(C.fmt(stop, dec)) + '" inputmode="decimal" autocomplete="off"></label>' +
+        '<label class="f"><span class="lh"><span>Stop attuale €' + (fin(uk) ? ' (' + pr0(stop * uk) + ' $)' : '') + '</span></span><input class="in" data-pk="' + i + ':' + op + '" value="' + esc(C.fmt(stop, dec)) + '" inputmode="decimal" autocomplete="off"></label>' +
         // prima del TP1 non si tocca niente; dopo il TP1: pareggio e stop a 0 €; dopo il TP2 e oltre: stop al TP precedente e pareggio
         (st.tp >= 1 ? '<div class="g2">' + btn('be', 'Stop a pareggio', be) + (fin(z) ? btn('zero', 'Stop a 0 €', z) : '') + '</div>' : '') + '</div>';
     });
     if (!st.closed && st.tp < o.n) {
       h += '<div class="deo"><b>Prossime vendite</b><div class="mono" style="font-size:13px;line-height:1.6">' +
         st.sells.map(x => 'TP' + (x.k + 1) + ' ' + pr(o.tps[x.k]) + ': ' + (o.s > 0 ? 'vendi ' : 'ricompra ') + sz(x.sell) + ' azioni').join('<br>') + '</div>' +
-        '<button class="btn" style="width:100%;margin-top:6px" data-da="po:tp:' + i + '">TP' + (st.tp + 1) + ' preso</button></div>';
+        (DE._tpe === i ? (function () {
+          const k = st.tp, q = st.sells[0].sell, t = o.tps[k];
+          return '<div style="border:1px solid var(--acc);border-radius:10px;padding:10px;margin-top:8px"><b>TP' + (k + 1) + ' preso a ' + pr(t) + '</b>' +
+            '<div class="g2" style="margin-top:6px"><label class="f"><span class="lh"><span>Azioni vendute</span></span><input class="in" id="de_tpq" value="' + q + '" inputmode="numeric" autocomplete="off"></label>' +
+            '<label class="f"><span class="lh"><span>Cifra €</span></span><input class="in" id="de_tpc" value="' + C.toField(Math.round(q * t * 100) / 100, 2) + '" inputmode="decimal" autocomplete="off"></label></div>' +
+            '<div class="small">Con la cifra l\'app calcola le azioni intere.</div>' +
+            '<div class="g2" style="margin-top:6px"><button class="btn2" data-da="po:tpx:' + i + '">Annulla</button><button class="btn" data-da="po:tpok:' + i + '">Registra</button></div></div>';
+        })() : '<button class="btn" style="width:100%;margin-top:6px" data-da="po:tpe:' + i + '">TP' + (st.tp + 1) + ' preso</button>') + '</div>';
       const row = (lab, v) => '<div class="tr" style="grid-template-columns:2fr 1fr;font-size:12px"><span style="font-family:-apple-system,system-ui,sans-serif">' + lab + '</span><span class="r ' + cl(v) + '">' + sg(v) + '</span></div>';
       h += '<div class="deo"><b>Cosa succede da adesso</b><div class="tbl">' + row('Prende i TP rimasti', st.all) +
         st.back.map(b => row('TP' + (b.k + 1) + ', poi tornano gli stop', b.v)).join('') + row('Scattano gli stop', st.atStop) + '</div></div>';
@@ -628,9 +639,9 @@
       : '<button class="btn" style="width:100%;margin-top:8px" data-da="po:open:' + i + '">Ho comprato' + (multi ? ' l\'ingresso ' + (i + 1) : '') + '</button>';
     const rows = [];
     ok.forEach(({ e, i }) => {
-      const tp1 = e.tps.map((t, k) => 'TP' + (k + 1) + ' ' + prEu(t) + ' × ' + sz(e.q1k[k]));
+      const tp1 = e.tps.map((t, k) => 'TP' + (k + 1) + ' ' + prE(t) + ' × ' + sz(e.q1k[k]));
       rows.push({ i, n: 1, calc: e.calc1, op: 'Op1', size: e.size1, price: e.E, stop: e.S1, tp: tp1, risk: e.risk1, gain: e.gain1 });
-      if (!e.noOp2) rows.push({ i, n: 2, calc: e.calc2, op: 'Op2', size: e.size2, price: e.E, stop: e.S2, tp: ['TP1 ' + prEu(e.tps[0]) + ' × ' + sz(e.size2)], risk: e.risk2, gain: e.gain2 });
+      if (!e.noOp2) rows.push({ i, n: 2, calc: e.calc2, op: 'Op2', size: e.size2, price: e.E, stop: e.S2, tp: ['TP1 ' + prE(e.tps[0]) + ' × ' + sz(e.size2)], risk: e.risk2, gain: e.gain2 });
     });
     const rowText = r => (multi ? 'Ingresso ' + (r.i + 1) + ' · ' : '') + r.op + ' · ' + act + ' ' + sz(r.size) + ' a ' + pr(r.price) + ' · Stop ' + pr(r.stop) + ' · ' + r.tp.join(' · ') + ' · Rischio ' + money(toAcc(r.risk)) + ' · Guadagno ' + money(toAcc(r.gain));
     DE._rows = rows.map(rowText);
@@ -658,7 +669,7 @@
             })() + '</div>';
           return x;
         })() +
-        '<div class="mono" style="font-size:13px;line-height:1.6">Prezzo ' + prEu(r.price) + '<br>Stop ' + prEu(r.stop) + '<br>' + r.tp.join('<br>') + '</div>' +
+        '<div class="mono" style="font-size:13px;line-height:1.6">Prezzo ' + prE(r.price) + '<br>Stop ' + prE(r.stop) + '<br>' + r.tp.join('<br>') + '</div>' +
         '<div class="small">Rischio <span class="redc">' + money(toAcc(r.risk)) + '</span> · Guadagno <span class="okc">' + money(toAcc(r.gain)) + '</span> · RR <b style="color:var(--tx)">' + rr(r.gain / r.risk) + '</b></div></div>';
       // dopo l'ultima operazione di un ingresso: il totale da comprare e da vendere a ogni TP
       const next = rows[j + 1];
@@ -764,6 +775,14 @@
     if (k === 'acc' || k === 'ins') return rerender();
     outputs();
   });
+  document.addEventListener('input', ev => {
+    const id = ev.target.id;
+    if (id !== 'de_tpq' && id !== 'de_tpc') return;
+    const o = D && D.open[DE._tpe]; if (!o) return;
+    const t = o.tps[posState(o).tp], qi = $('de_tpq'), ci = $('de_tpc');
+    if (id === 'de_tpq') { const q = N(qi.value, 'dec'); delete ci.dataset.touched; if (fin(q)) ci.value = C.toField(Math.round(q * t * 100) / 100, 2); }
+    else { const c = N(ci.value, 'dec'); ci.dataset.touched = '1'; if (fin(c)) qi.value = Math.floor(c / t + 1e-9); }
+  });
   document.addEventListener('change', ev => {
     const ovk = ev.target.dataset && ev.target.dataset.ov;
     if (ovk && D) {
@@ -840,10 +859,23 @@
       if (a[1] === 'open') {
         const ev = evaluate(), e = ev.res && ev.res.entries.find(x => x.idx === i);
         if (!e || e.err) return;
-        D.open[i] = { t: now, E: e.E, S1: e.S1, S2: e.noOp2 ? NaN : e.S2, tps: e.tps.slice(), n: e.n, q1: e.size1, q2: e.noOp2 ? 0 : e.size2, fx: ev.fx, s: ev.s, ev: [],
+        D.open[i] = { t: now, E: e.E, S1: e.S1, S2: e.noOp2 ? NaN : e.S2, tps: e.tps.slice(), n: e.n, q1: e.size1, q2: e.noOp2 ? 0 : e.size2, fx: ev.fx, s: ev.s, ev: [], uk: ev.toUsd && Math.abs(ev.toUsd(0)) < 1e-12 ? ev.toUsd(1) : null,
           sym: (D.etf ? D.ptk || D.name || '' : D.name || '').replace(/\s+/g, '').replace(/^[A-Z]+:/i, '').toUpperCase(), etf: D.etf && N(D.px, 'dec') > 0 && N(D.en, 'dec') > 0 ? { px0: N(D.px, 'dec'), en0: N(D.en, 'dec'), lev: levOf() } : null };
       } else if (!o) return;
       else if (a[1] === 'tp') o.ev.push({ t: now, type: 'tp' });
+      else if (a[1] === 'tpe') { DE._tpe = i; rerender(); return; }
+      else if (a[1] === 'tpx') { DE._tpe = null; rerender(); return; }
+      else if (a[1] === 'tpok') {
+        const st = posState(o), t = o.tps[st.tp], plan = st.sells[0].sell, qi = $('de_tpq'), ci = $('de_tpc');
+        let q = N(qi && qi.value, 'dec');
+        const c = N(ci && ci.value, 'dec');
+        if (ci && ci.dataset.touched && fin(c)) q = Math.floor(c / t + 1e-9);
+        q = Math.round(q);
+        if (!fin(q) || q < 0) q = plan;
+        q = Math.min(q, st.rem1 + st.rem2);
+        DE._tpe = null;
+        o.ev.push(q === plan ? { t: now, type: 'tp' } : { t: now, type: 'tp', q });
+      }
       else if (a[1] === 'be') { const v = beStop(o, posState(o), +a[3], dec); if (fin(v)) o.ev.push({ t: now, type: 'stop', op: +a[3], v }); }
       else if (a[1] === 'zero') { const z = zeroStop(o, posState(o), +a[3], dec); if (fin(z)) o.ev.push({ t: now, type: 'stop', op: +a[3], v: z }); }
       else if (a[1] === 'sl') { if (!confirm('Lo stop di Op' + a[3] + ' è scattato?')) return; o.ev.push({ t: now, type: 'sl', op: +a[3] }); }
