@@ -323,7 +323,7 @@
       }
     }
     const shares = entries.map(e => shq.sh[e.idx]);
-    const spec = { s, one, fx: 1, shares, entries, p1, int: true, dec: decOf(), ov: entries.map(e => (D.ov || [])[e.idx] || null) };
+    const spec = { s, one, fx: 1, shares, entries, p1, int: true, dec: decOf(), ov: entries.map(e => { const o = (D.open || [])[e.idx], v = (D.ov || [])[e.idx]; return o ? Object.assign({ n1: o.q1, n2: o.q2 }, v || {}) : v || null; }) };   // a posizione aperta le azioni sono quelle comprate
     const res = compute(spec);
     res.entries.forEach((r, j) => { r.idx = entries[j].idx; });
     const used = shares.reduce((a, b) => a + b, 0);
@@ -402,9 +402,17 @@
       (D.w === 'free' ? '<div class="g2">' + field('Peso Op1 (1-99)', 'p1', D.p1, { ph: '50' }) + '<label class="f"><span class="lh"><span>Peso Op2</span></span><input class="in ro" id="de_p2" readonly tabindex="-1"></label></div>' +
         '<div class="small" id="de_lvlh"></div>' : '') +
       '<div class="small">' + (D.w === 'solo' ? 'Solo Op1: tutto il rischio su Op1, stop S1, vende in parti uguali su tutti i TP.' : 'Op1 (lenta): stop S1, vende in parti uguali su tutti i TP. Op2 (aggressiva): stop S2, vende tutto al TP1.') + '</div></div>';
+    // con una posizione aperta: Posizione aperta, Risultato e Cifre in alto; il piano sotto "Modifica piano"
+    const hasOpen = (D.open || []).some((o, i) => o && i < D.nE), mk = '<div id="de_pos" style="display:contents"></div>';
+    if (hasOpen) {
+      const cut = h.indexOf(mk) + mk.length, head = h.slice(0, cut), plan = h.slice(cut);
+      h = head + '<div id="de_err" class="warnbox"></div><div id="de_out"></div>' +
+        '<button class="btn2" style="width:100%;margin-top:4px" data-da="mp">' + (DE._mp ? 'Chiudi piano' : 'Modifica piano ✎') + '</button>' + (DE._mp ? plan : '');
+    } else {
     // risultati
     h += '<div id="de_err" class="warnbox"></div>';
     h += '<div id="de_out"></div>';
+    }
     h += '<div class="small" style="text-align:center;margin:14px 0 4px">Calcolatore, non è un consiglio di investimento.</div>';
     return h;
   }
@@ -571,9 +579,9 @@
       const k = (l, v) => '<div class="k">' + l + '<b>' + v + '</b></div>';
       let kp = k('1%', money(one));
       if (D.quota === 'eq' || D.nE === 1) { const r0 = one * (shq.sh ? shq.sh[0] : 1 / D.nE); kp += k('Per ingresso', money(r0)) + k('Op1', money(r0 * p1)) + k('Op2', money(r0 * (1 - p1))); }
-      $('de_kp').innerHTML = kp;
-      $('de_kpe').innerHTML = D.quota === 'cus' && D.nE > 1 ? per.map((x, i) => 'Ingresso ' + (i + 1) + ': ' + money(one * x) + ' · Op1 ' + money(one * x * p1) + ' · Op2 ' + money(one * x * (1 - p1))).join('<br>') : '';
-    } else { $('de_kp').innerHTML = ''; $('de_kpe').innerHTML = ''; }
+      if ($('de_kp')) $('de_kp').innerHTML = kp;
+      if ($('de_kpe')) $('de_kpe').innerHTML = D.quota === 'cus' && D.nE > 1 ? per.map((x, i) => 'Ingresso ' + (i + 1) + ': ' + money(one * x) + ' · Op1 ' + money(one * x * p1) + ' · Op2 ' + money(one * x * (1 - p1))).join('<br>') : '';
+    } else if ($('de_kp')) { $('de_kp').innerHTML = ''; $('de_kpe').innerHTML = ''; }
 
     document.querySelectorAll('[data-dk]').forEach(el => { el.style.borderColor = ev.bad.has(el.dataset.dk) ? 'var(--red)' : ''; });
     const warn = [];
@@ -607,6 +615,32 @@
     if (!R.tot) { $('de_out').innerHTML = ''; return; }
 
     const ok = R.entries.map(e => ({ e, i: e.idx })).filter(x => !x.e.err);
+    // Modifica piano: quello che cambi qui aggiorna anche la posizione aperta
+    if (DE._mp) {
+      // si confronta quello che scrivi (prezzo, stop, TP, S2 dal grafico, azioni cambiate a mano), non il piano ricalcolato
+      const ovq = (i, n) => { const v = ((D.ov || [])[i] || {})['n' + n]; return fin(v) ? v : null; };
+      const sig = (se, i) => ({ E: se.E, S1: se.S1, S2: fin(se.S2fix) ? se.S2fix : NaN, tps: se.tps.join('|'), q1: ovq(i, 1), q2: ovq(i, 2) });
+      const base = DE._mpBase || {}, now = {};
+      (ev.spec.entries || []).forEach(se => {
+        const i = se.idx, e = R.entries.find(x => x.idx === i) || {};
+        now[i] = sig(se, i);
+        const o = (D.open || [])[i], b = base[i];
+        if (!o || !b) return;
+        const c = now[i], t = Date.now();
+        if (c.E !== b.E) o.E = c.E;
+        if (c.tps !== b.tps) o.tps = se.tps.slice();
+        if (c.q1 !== b.q1 && c.q1 !== null) o.q1 = c.q1;
+        if (c.q2 !== b.q2 && c.q2 !== null) o.q2 = c.q2;
+        void e;
+        [[1, 'S1'], [2, 'S2']].forEach(([op, k]) => {
+          if (c[k] === b[k] || !fin(c[k]) || (op === 2 && !(o.q2 > 0))) return;
+          o[k] = c[k];
+          const last = o.ev[o.ev.length - 1];
+          if (last && last.type === 'stop' && last.op === op && last.plan) last.v = c[k]; else o.ev.push({ t, type: 'stop', op, v: c[k], plan: true });
+        });
+      });
+      DE._mpBase = now; save();
+    }
     const s2txt = e => e.noOp2 ? '—' : pr(e.S2) + (D.etf ? ' <span class="small">(proxy ' + pr(toProxy(e.S2)) + ')</span>' : '');
     // posizioni aperte: in cima alla pagina, subito sotto i ticker
     let ph = '';
@@ -647,13 +681,14 @@
     });
     const rowText = r => (multi ? 'Ingresso ' + (r.i + 1) + ' · ' : '') + r.op + ' · ' + act + ' ' + sz(r.size) + ' a ' + pr(r.price) + ' · Stop ' + pr(r.stop) + ' · ' + r.tp.join(' · ') + ' · Rischio ' + money(toAcc(r.risk)) + ' · Guadagno ' + money(toAcc(r.gain));
     DE._rows = rows.map(rowText);
+    const cifA = h.length;
     h += '<div class="card"><div class="ttl">Cifre da inserire</div>' +
       '<div class="small">' + rows.length + ' ordini di apertura.</div>';
     rows.forEach((r, j) => {
       const cash = r.size * r.price / fx;
       h += '<div class="deo"><b>' + (multi ? 'Ingresso ' + (r.i + 1) + ' · ' : '') + r.op + '</b>' +
         (function () {
-          const key = r.i + '.' + r.n, locked = (D.open || [])[r.i], editing = DE._ove === key;
+          const key = r.i + '.' + r.n, locked = (D.open || [])[r.i] && !DE._mp, editing = DE._ove === key;
           const txt = '<b>' + sz(r.size) + ' azioni</b> · <b>' + money(cash) + '</b>';
           let x = '<div style="font-size:15px"><span class="' + (s > 0 ? 'okc' : 'redc') + '" style="font-weight:700">' + act + ':</span> ' +
             (locked ? txt : '<button class="lnk" style="font-size:15px;color:var(--tx);padding:0" data-da="ove:' + (editing ? '' : key) + '">' + txt + ' <span class="accc">✎</span></button>') + '</div>';
@@ -661,7 +696,7 @@
             '<label class="f"><span class="lh"><span>Azioni</span></span><input class="in" data-ov="' + key + '" value="' + sz(r.size) + '" inputmode="numeric" autocomplete="off"></label>' +
             '<label class="f"><span class="lh"><span>Cifra €</span></span><input class="in" data-ove="' + key + '" value="' + C.toField(Math.round(cash * 100) / 100, 2) + '" inputmode="decimal" autocomplete="off"></label></div>' +
             '<div class="small">Con la cifra l\'app calcola le azioni intere che ci stanno.</div>';
-          if (r.size !== r.calc) x += '<div class="small accc">Modificato da te (calcolo: ' + sz(r.calc) + ' azioni) · <button class="lnk" data-da="ovx:' + key + '">torna al calcolo</button></div>' +
+          if (r.size !== r.calc) x += '<div class="small accc">' + ((D.open || [])[r.i] ? 'Azioni comprate (col piano di adesso sarebbero ' + sz(r.calc) + ')' : 'Modificato da te (calcolo: ' + sz(r.calc) + ' azioni) · <button class="lnk" data-da="ovx:' + key + '">torna al calcolo</button>') + '</div>' +
             '<div class="small accc">⚠︎ ' + (function () {
               const e = R.entries.find(y => y.idx === r.i), w = [];
               w.push('rischio di questo ingresso ' + money(toAcc(e.risk)) + ' = ' + C.fmt(toAcc(e.risk) / N(D.tot) * 100, 2) + '% della Cifra tot rischio');
@@ -698,6 +733,7 @@
     sc.push(['Va subito a S1', e => e.sc.stop]);
     // confronto: stesso rischio, tutto su Op1
     const solo = D.w === 'solo';
+    const cifB = h.length;
     let alt = null;
     if (!solo) {
       alt = compute(Object.assign({}, ev.spec, { p1: 1, entries: ev.spec.entries.map(e => Object.assign({}, e, { S2fix: undefined })) }));
@@ -719,6 +755,8 @@
 
     // grafico livelli
     h += '<div class="card"><div class="ttl">Livelli</div>' + chart(ok.map(x => x.e), pr) + '</div>';
+    // con la posizione aperta, Cifre da inserire va sotto Livelli
+    if ((D.open || []).some((o, i) => o && i < D.nE)) h = h.slice(0, cifA) + h.slice(cifB) + h.slice(cifA, cifB);
     $('de_out').innerHTML = h;
   }
 
@@ -907,6 +945,7 @@
       case 'cE': D.cE = a[1]; break;
       case 'cL': D.cL = a[1]; break;
       case 'cT': D.cT = a[1]; break;
+      case 'mp': DE._mp = !DE._mp; DE._mpBase = null; break;
       case 'ove': DE._ove = a[1] || null; break;
       case 'ovx': { const [i, n] = a[1].split('.').map(Number); D.ov = D.ov || []; if (D.ov[i]) { delete D.ov[i]['n' + n]; if (!fin(D.ov[i].n1) && !fin(D.ov[i].n2)) D.ov[i] = null; } break; }
       case 'pxnow': fetchUsd(); return;
