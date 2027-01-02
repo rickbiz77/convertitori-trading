@@ -996,9 +996,18 @@
       return '<button class="pftile ' + (c || 'none') + '" data-pt="' + r.tk.id + '" data-act="tab:de"><b>' + esc(r.name) + '</b><span class="small">' + sub + '</span>' +
         '<span class="mono v">' + (fin(r.pl) ? sgE(r.pl) : '—') + '</span><span class="mono small p">' + (fin(r.pl) && cost > 0 ? pctTxt(r.pl / cost * 100) : '') + '</span></button>';
     }).join('') + '</div>';
-    const risk = rows.reduce((a, r) => a + r.atStop, 0);
+    // solo quello che succede alle azioni ancora in mano: l'incassato è già nella riga Incassati
+    const risk = rows.reduce((a, r) => a + r.atStop - r.st.real / r.o.fx, 0);
     const line = (lab, v, big) => '<div class="rowsb pfline' + (big ? ' big' : '') + '"><span>' + lab + '</span><b class="mono ' + colr(v) + '">' + sgE(v) + ' · ' + pctTxt(cap > 0 ? v / cap * 100 : NaN) + '</b></div>';
-    h += '<div class="pfbottom">' + line('Aperte', opSum) + line('Chiuse (' + closed.length + ')', clSum) +
+    // aperte = solo le azioni ancora in mano; incassati = pezzi già venduti + posizioni chiuse
+    const realOpen = rows.reduce((a, r) => a + r.st.real / r.o.fx, 0);
+    const unreal = rows.reduce((a, r) => a + (fin(r.pl) ? r.pl - r.st.real / r.o.fx : 0), 0);
+    const sub = (lab, v) => '<div class="rowsb small" style="padding-left:12px"><span>' + lab + '</span><span class="mono ' + colr(v) + '">' + sgE(v) + '</span></div>';
+    h += '<div class="pfbottom">' +
+      line('Incassati', realOpen + clSum) +
+      sub('TP e stop presi', realOpen) + sub('posizioni chiuse (' + closed.length + ')', clSum) +
+      line('A rischio', unreal) + '<div class="small" style="padding-left:12px;margin-top:-4px">azioni ancora in mano, cambia col prezzo</div>' +
+      line('<b>Totale</b>', realOpen + clSum + unreal, true) +
       (rows.length ? '<div class="rowsb pfline big"><span><b>STOP</b> <span class="small">(se scattano)</span></span><b class="mono ' + colr(risk) + '">' + sgE(risk) + ' · ' + pctTxt(cap > 0 ? risk / cap * 100 : NaN) + '</b></div>' : '') + '</div>';
     $('pf_list').innerHTML = h;
     const tm = ST.pxT ? new Date(ST.pxT).toLocaleString('it-IT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
