@@ -145,7 +145,7 @@
 
   const defaults = () => ({
     id: '', name: '',
-    dir: 'long', tot: '', acc: 'EUR', ins: 'EUR', fx: '', usd: false, eEur: false, cE: '$', cL: '$', cT: '$', ov: [], wPrev: '50', commC: '0,99', commF: '250', bePct: '3', beAl: '3',
+    dir: 'long', tot: '', acc: 'EUR', ins: 'EUR', fx: '', usd: false, eEur: false, cE: '$', cL: '$', cT: '$', ov: [], wPrev: '50', commC: '0,99', commF: '250', bePct: '3', beAl: '3', stAl: '3',
     nE: 1, quota: 'eq', q: ['', '', ''], E: ['', '', ''],
     own: [false, false, false], oS1: ['', '', ''], oTP: [['', '', '', '', ''], ['', '', '', '', ''], ['', '', '', '', '']],
     S1: '', nTP: 3, TP: ['', '', '', '', ''],
@@ -344,7 +344,7 @@
       '<button class="btn2" style="width:100%" data-da="fxnow">Cambio di oggi</button><div class="g2">' +
       gfield('Commissione €', 'commC', D.commC) + gfield('Gratis da €', 'commF', D.commF) + '</div><div class="g3">' +
       gfield('Sotto il TP %', 'bePct', D.bePct) + gfield('Decimali', 'dec', D.dec) + gfield('Avviso stop %', 'near', D.near) + '</div>' +
-      '<div class="g2">' + gfield('Avviso pareggio %', 'beAl', D.beAl, '3') + '</div></div>';
+      '<div class="g2">' + gfield('Avviso pareggio %', 'beAl', D.beAl, '3') + gfield('Avviso vicino stop %', 'stAl', D.stAl, '3') + '</div></div>';
     h += '<div class="chips">' + ST.list.map(t => '<button class="chip' + (D && t.id === D.id ? ' on' : '') + '" data-da="tk:sel:' + t.id + '">' +
       '<span class="tag" style="background:' + (t.dir === 'long' ? 'var(--grn)' : 'var(--red)') + '">' + (t.dir === 'long' ? 'L' : 'S') + '</span>' + esc(t.name) + '</button>').join('') +
       '<button class="chip add" data-da="tk:new" aria-label="Nuovo ticker">+</button></div>';
@@ -509,7 +509,7 @@
     if (!autoOk(o) && !st.closed) h += '<label class="f"><span class="lh"><span>Prezzo corrente €</span></span><input class="in" data-pmi="' + i + '" value="' + esc(o.pxMan || '') + '" placeholder="scrivi il prezzo" inputmode="decimal" autocomplete="off"></label>';
     { const pe = priceEur(o), rem = st.rem1 + st.rem2; if (fin(pe) && rem > 0) { const nowPl = st.real + rem * o.s * (pe - o.E); h += '<div class="rowsb"><span>Ora (' + C.fmt(pe, 2) + ' € · ' + (autoOk(o) ? 'da Finnhub' : 'scritto da te') + ')</span><b class="mono ' + colr(nowPl / o.fx) + '" style="font-size:18px">' + sgE(nowPl / o.fx) + '</b></div>'; } }
 
-    { const al = beAlert(o, st); if (al) h += '<div class="accc" style="font-weight:600;margin:2px 0 6px">⚠︎ Metti a Breakeven · Prezzo +' + C.fmt(al.up, 1) + '% sopra il TP' + al.k + '</div>'; }
+    alertsOf(o, st).forEach(x => { h += alertHtml(x, D.id + ':' + i, false); });
     h += '<div class="kp"><div class="k">Incassato<b class="' + cl(st.real) + '">' + sg(st.real) + '</b></div>' +
       '<div class="k">Se scattano gli stop<b class="' + cl(st.atStop) + '">' + sg(st.atStop) + '</b></div>' +
       '<div class="k">Se prende i TP rimasti<b class="' + cl(st.all) + '">' + sg(st.all) + '</b></div></div>';
@@ -879,7 +879,7 @@
         const name = prompt('Nome del ticker (es. "BSX")', '');
         if (name === null) return;
         const t = Object.assign(defaults(), { id: newId(), name: name.trim().toUpperCase() || 'Ticker ' + (ST.list.length + 1) });
-        if (D) ['tot', 'totAuto', 'fx', 'w', 'wPrev', 'dec', 'near', 'commC', 'commF', 'bePct', 'beAl'].forEach(k => { t[k] = D[k]; });   // stesse impostazioni dell'ultimo
+        if (D) ['tot', 'totAuto', 'fx', 'w', 'wPrev', 'dec', 'near', 'commC', 'commF', 'bePct', 'beAl', 'stAl'].forEach(k => { t[k] = D[k]; });   // stesse impostazioni dell'ultimo
         ST.list.push(t); D = t; ST.active = t.id;
       } else if (a[1] === 'ren' && D) {
         const name = prompt('Nuovo nome', D.name);
@@ -1004,6 +1004,46 @@
     const ref = o.tps[k - 1];
     return { k, tpv: ref, pe, up: o.s * (pe / ref - 1) * 100, ops };
   }
+  // avvisi sul prezzo: TP toccato, stop toccato, stop vicino
+  // da € del titolo europeo a $ del ticker USA (solo se i livelli venivano da un grafico USA)
+  function ukOf(o) { return fin(o.uk) ? o.uk : o.etf && o.etf.lev === 1 && o.etf.en0 > 0 ? o.etf.px0 / o.etf.en0 : NaN; }
+  function pxAlerts(o, st) {
+    const out = [];
+    if (!st || st.closed) return out;
+    const pe = priceEur(o); if (!fin(pe)) return out;
+    const dec = decOf(), uk = ukOf(o), f = v => C.fmt(v, dec) + ' €' + (fin(uk) ? ' · ' + C.fmt(v * uk, dec) + ' $' : '');
+    const k = st.tp, t = o.tps[k];
+    if (k < o.n && fin(t) && o.s * (pe - t) >= 0) out.push({ key: 'tp:' + (k + 1) + ':' + t, cls: 'okc', short: 'TP' + (k + 1) + ' toccato', txt: 'TP' + (k + 1) + ' toccato (' + f(t) + '): premi "TP' + (k + 1) + ' preso"' });
+    const pc = N(D.stAl, 'dec'), m = fin(pc) && pc >= 0 ? pc : 3;
+    let near = null;
+    [1, 2].forEach(op => {
+      if (!(st['rem' + op] > 0)) return;
+      const L = st['stop' + op]; if (!fin(L)) return;
+      const d = o.s * (pe - L) / pe * 100;   // distanza dallo stop, in %
+      if (near === null || d < near.d) near = { op, L, d };
+    });
+    if (near) {
+      const name = st.rem1 > 0 && st.rem2 > 0 ? ' Op' + near.op : '';
+      if (near.d <= 0) out.push({ key: 'sl:' + near.op + ':' + near.L, cls: 'redc', short: 'Stop' + name + ' toccato', txt: 'Stop' + name + ' toccato (' + f(near.L) + '): premi "Stop preso"' });
+      else if (near.d < m) out.push({ key: 'near:' + near.op + ':' + near.L, cls: 'redc', short: 'Vicino allo stop' + name, txt: 'Vicino allo stop' + name + ': prezzo a ' + C.fmt(near.d, 1) + '% dallo stop (' + f(near.L) + ')' });
+    }
+    return out;
+  }
+  // tutti gli avvisi di una posizione, senza quelli tolti con ✕ (che tornano solo se la situazione passa e si ripresenta)
+  function alertsOf(o, st) {
+    const list = pxAlerts(o, st), al = beAlert(o, st);
+    if (al) list.push({ key: 'be:' + st.tp, cls: 'accc', short: 'Metti a Breakeven', txt: 'Metti a Breakeven · Prezzo +' + C.fmt(al.up, 1) + '% sopra il TP' + al.k });
+    o.dis = o.dis || {};
+    if (fin(priceEur(o))) {   // senza prezzo non si sa se la situazione è passata: i ✕ restano
+      const act = new Set(list.map(x => x.key));
+      let ch = false;
+      Object.keys(o.dis).forEach(k => { if (!act.has(k)) { delete o.dis[k]; ch = true; } });
+      if (ch) save();
+    }
+    return list.filter(x => !o.dis[x.key]);
+  }
+  const alertHtml = (x, id, small) => '<span class="' + (small ? 'small ' : '') + x.cls + '" style="font-weight:600;margin:' + (small ? '4px 0 0' : '2px 0 6px') + ';display:flex;gap:6px;align-items:flex-start;width:100%">' +
+    '<span style="flex:1">⚠︎ ' + esc(small && x.short ? x.short : x.txt) + '</span><span data-dx="' + id + '|' + x.key + '" role="button" aria-label="Togli avviso" style="padding:0 4px;color:var(--mut);font-weight:700">✕</span></span>';
   function openRows() {
     const rows = [];
     ST.list.forEach(t => (t.open || []).forEach((o, i) => {
@@ -1011,8 +1051,8 @@
       const saveD = D; D = t; const st = posState(o);   // le commissioni sono della scheda del ticker
       const pe = priceEur(o), rem = st.rem1 + st.rem2;
       const pl = (st.real + (rem > 0 ? (fin(pe) ? rem * o.s * (pe - o.E) : NaN) : 0)) / o.fx;
-      const al = beAlert(o, st); D = saveD;
-      rows.push({ al, name: t.name + ((t.open || []).filter((x, j) => x && j < t.nE).length > 1 ? ' (' + (i + 1) + ')' : ''), tk: t, i, o, st, pe, pl, atStop: st.atStop / o.fx, closed: st.closed });
+      const als = alertsOf(o, st); D = saveD;
+      rows.push({ als, name: t.name + ((t.open || []).filter((x, j) => x && j < t.nE).length > 1 ? ' (' + (i + 1) + ')' : ''), tk: t, i, o, st, pe, pl, atStop: st.atStop / o.fx, closed: st.closed });
     }));
     return rows;
   }
@@ -1073,7 +1113,7 @@
       const cbT = (r.st.cb || 0) / r.o.fx, inc = r.st.real / r.o.fx + cbT, kv = (l, v, cls) => '<span class="small" style="display:flex;justify-content:space-between;gap:4px;width:100%"><span>' + l + '</span><span class="mono ' + (cls || '') + '">' + v + '</span></span>';
       const det = !r.closed && fin(r.pe) && rem > 0 ? kv('Valore', C.fmt(rem * r.pe / r.o.fx, 2) + ' €') + kv('Investito', '−' + C.fmt(rem * r.o.E / r.o.fx + cbT, 2) + ' €') +
         (Math.abs(inc) > 0.004 ? kv('Incassato', sgE(inc), colr(inc)) : '') : '';
-      const alh = r.al ? '<span class="small accc" style="font-weight:600;margin-top:4px">⚠︎ Metti a Breakeven · Prezzo +' + C.fmt(r.al.up, 1) + '% sopra il TP' + r.al.k + '</span>' : '';
+      const alh = (r.als || []).map(x => alertHtml(x, r.tk.id + ':' + r.i, true)).join('');
       return '<button class="pftile ' + (c || 'none') + '" data-pt="' + r.tk.id + '" data-act="tab:de"><b>' + esc(r.name) + '</b><span class="small">' + sub + '</span>' + det + alh +
         '<span class="mono v">' + (fin(r.pl) ? sgE(r.pl) : '—') + '</span><span class="mono small p">' + (fin(r.pl) && cost > 0 ? pctTxt(r.pl / cost * 100) : '') + '</span></button>';
     }).join('') + '</div>';
@@ -1160,6 +1200,15 @@
       if (j && j.rates && j.rates.USD > 0) { ST.eurusd = { v: j.rates.USD, t: Date.now() }; ST.list.forEach(t => { t.fx = C.toField(j.rates.USD, 4); }); save(); rerender(); }
     } catch (e) { const el = $('de_err'); if (el) el.innerHTML = '<div>⚠︎ Cambio di oggi non disponibile: scrivilo a mano.</div>'; }
   }
+  document.addEventListener('click', ev => {
+    const x = ev.target.closest('[data-dx]'); if (!x) return;
+    ev.stopPropagation(); ev.preventDefault();
+    const [id, key] = x.dataset.dx.split('|'), [tid, ii] = id.split(':'), tk = ST.list.find(t => t.id === tid), o = tk && (tk.open || [])[+ii];
+    if (!o) return;
+    o.dis = o.dis || {}; o.dis[key] = true; save();
+    if ($('pf_list')) pfOutputs();
+    if ($('de_out') && D) rerender();
+  }, true);
   document.addEventListener('click', ev => {
     const t = ev.target.closest('[data-pt]');
     if (t) { const tk = ST.list.find(x => x.id === t.dataset.pt); if (tk) { D = tk; ST.active = tk.id; save(); } return; }   // poi l'app apre la Double entry
